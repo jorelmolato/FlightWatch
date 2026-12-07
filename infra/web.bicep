@@ -6,13 +6,6 @@ param keyVaultName string
 
 param location string = resourceGroup().location
 
-@description('Client ID of the Microsoft Entra app registration used to sign users in.')
-param entraClientId string
-
-@secure()
-@description('Client secret of the Entra app registration, stored as an app setting for App Service authentication.')
-param entraClientSecret string
-
 @allowed([ 'F1', 'B1', 'B2', 'S1' ])
 @description('F1 is the free tier (no always-on, shared CPU quota).')
 param planSku string = 'F1'
@@ -55,7 +48,6 @@ resource web 'Microsoft.Web/sites@2023-12-01' = {
       numberOfWorkers: 1
       appSettings: [
         { name: 'FLIGHTWATCH_KEY_VAULT_URI', value: vault.properties.vaultUri }
-        { name: 'MICROSOFT_PROVIDER_AUTHENTICATION_SECRET', value: entraClientSecret }
       ]
     }
   }
@@ -78,24 +70,7 @@ resource auth 'Microsoft.Web/sites/config@2023-12-01' = {
   parent: web
   name: 'authsettingsV2'
   properties: {
-    platform: { enabled: true }
-    globalValidation: {
-      requireAuthentication: true
-      unauthenticatedClientAction: 'RedirectToLoginPage'
-      redirectToProvider: 'azureactivedirectory'
-    }
-    identityProviders: {
-      azureActiveDirectory: {
-        enabled: true
-        registration: {
-          openIdIssuer: '${environment().authentication.loginEndpoint}${subscription().tenantId}/v2.0'
-          clientId: entraClientId
-          clientSecretSettingName: 'MICROSOFT_PROVIDER_AUTHENTICATION_SECRET'
-        }
-        validation: { allowedAudiences: [ 'api://${entraClientId}' ] }
-      }
-    }
-    login: { tokenStore: { enabled: false } }
+    platform: { enabled: false }
   }
 }
 

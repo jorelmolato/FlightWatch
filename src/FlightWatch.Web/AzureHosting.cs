@@ -7,7 +7,6 @@ namespace FlightWatch.Web;
 public static class AzureHosting
 {
     public const string KeyVaultUriSetting = "FLIGHTWATCH_KEY_VAULT_URI";
-    public const string PrincipalHeader = "X-MS-CLIENT-PRINCIPAL-ID";
     public const string TravelpayoutsSecret = "travelpayouts-token";
     public const string SerpApiSecret = "serpapi-key";
 

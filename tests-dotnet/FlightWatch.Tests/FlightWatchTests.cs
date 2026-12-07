@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -478,6 +479,42 @@ public sealed class FlightWatchTests
                 ? Task.FromResult(Azure.Response.FromValue(
                     new Azure.Security.KeyVault.Secrets.KeyVaultSecret(name, value), null!))
                 : throw new Azure.RequestFailedException(404, "missing");
+    }
+
+    [Fact]
+    public async Task WebSecurityAllowsAnonymousAzureRequestsButKeepsLocalRestrictions()
+    {
+        static DefaultHttpContext Context(string host, string ip)
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Host = new HostString(host);
+            context.Connection.RemoteIpAddress = IPAddress.Parse(ip);
+            return context;
+        }
+
+        var azure = Context("flightwatch.azurewebsites.net", "192.0.2.1");
+        bool reached = false;
+        await WebSecurity.InvokeAsync(azure, _ => { reached = true; return Task.CompletedTask; }, true);
+        Assert.True(reached);
+        Assert.Equal("no-store", azure.Response.Headers.CacheControl.ToString());
+        Assert.Equal("nosniff", azure.Response.Headers.XContentTypeOptions.ToString());
+
+        foreach (var context in new[]
+        {
+            Context("localhost", "192.0.2.1"),
+            Context("example.test", "127.0.0.1")
+        })
+        {
+            reached = false;
+            await WebSecurity.InvokeAsync(context, _ => { reached = true; return Task.CompletedTask; }, false);
+            Assert.False(reached);
+            Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+        }
+
+        var local = Context("localhost", "127.0.0.1");
+        reached = false;
+        await WebSecurity.InvokeAsync(local, _ => { reached = true; return Task.CompletedTask; }, false);
+        Assert.True(reached);
     }
 
     [Fact]

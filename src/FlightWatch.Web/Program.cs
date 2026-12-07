@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text.Json;
 using FlightWatch;
 using FlightWatch.Web;
@@ -59,25 +58,7 @@ builder.Services.AddSingleton(serviceProvider => new FlightSearchService(config,
 
 var app = builder.Build();
 bool azure = vaultUri is not null;
-app.Use(async (context, next) =>
-{
-    // Local mode: loopback only. Azure mode: App Service authentication must have signed the caller in;
-    // the platform strips this header from client requests when authentication is enabled.
-    bool allowed = azure
-        ? !string.IsNullOrEmpty(context.Request.Headers[AzureHosting.PrincipalHeader])
-        : IPAddress.IsLoopback(context.Connection.RemoteIpAddress ?? IPAddress.None) &&
-          context.Request.Host.Host is "localhost" or "127.0.0.1";
-    if (!allowed)
-    {
-        context.Response.StatusCode = azure ? StatusCodes.Status401Unauthorized : StatusCodes.Status400BadRequest;
-        return;
-    }
-    context.Response.Headers.CacheControl = "no-store";
-    context.Response.Headers.ContentSecurityPolicy =
-        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-    context.Response.Headers.XContentTypeOptions = "nosniff";
-    await next();
-});
+app.Use((context, next) => WebSecurity.InvokeAsync(context, next, azure));
 app.UseStaticFiles();
 app.UseRouting();
 app.MapRazorPages();
