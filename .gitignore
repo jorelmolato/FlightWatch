@@ -8,3 +8,6 @@ bin/
 obj/
 TestResults/
 publish/
+flightwatch-requests.log
+flightwatch_request_*.log
+serpapi_failure_*.log

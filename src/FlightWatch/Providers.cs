@@ -7,38 +7,153 @@ namespace FlightWatch;
 
 public class ProviderException(string message) : Exception(message);
 public sealed class QuotaException(string message) : ProviderException(message);
+internal sealed class RetryableProviderException(string message, TimeSpan? retryAfter = null) : ProviderException(message)
+{
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+}
 
-public sealed class Providers(HttpClient http, Configuration config, State state)
+public sealed class Providers(HttpClient http, Configuration config, State state, RequestLog log,
+    SerpApiFailureLog failureLog)
 {
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
 
     private async Task<JsonObject> GetJsonAsync(string url, Dictionary<string, string> query,
-        string? token = null)
+        string? token = null, DateTimeOffset? searchTime = null)
+    {
+        const int maxAttempts = 3;
+        RetryableProviderException? lastFailure = null;
+        for (int attempt = 1; ; attempt++)
+        {
+            if (searchTime is not null &&
+                !state.ReserveSearch(DateOnly.FromDateTime(searchTime.Value.DateTime),
+                    config.DailySearchLimit, config.MonthlySearchLimit))
+                throw new QuotaException("SerpApi daily, calendar-month or rolling 31-day request cap reached" +
+                    (lastFailure is null ? "" : $" after {lastFailure.Message}"));
+            try
+            {
+                return await GetJsonOnceAsync(url, query, token, searchTime is not null);
+            }
+            catch (RetryableProviderException ex) when (attempt < maxAttempts)
+            {
+                lastFailure = ex;
+                var delay = TimeSpan.FromSeconds(attempt);
+                if (ex.RetryAfter > delay) delay = ex.RetryAfter.Value;
+                if (delay > TimeSpan.FromSeconds(30)) throw;
+                await Task.Delay(delay);
+            }
+        }
+    }
+
+    private async Task<JsonObject> GetJsonOnceAsync(string url, Dictionary<string, string> query, string? token,
+        bool serpApi)
     {
         var uri = url + "?" + string.Join("&", query.Select(x =>
             $"{Uri.EscapeDataString(x.Key)}={Uri.EscapeDataString(x.Value)}"));
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         if (token is not null) request.Headers.Add("X-Access-Token", token);
+        HttpResponseMessage response;
         try
         {
-            using var response = await http.SendAsync(request);
-            if (!response.IsSuccessStatusCode)
-                throw new ProviderException($"HTTP {(int)response.StatusCode}");
-            await using var stream = await response.Content.ReadAsStreamAsync();
-            return await JsonNode.ParseAsync(stream) as JsonObject
-                ?? throw new ProviderException("Unexpected response format");
+            response = await http.SendAsync(request);
         }
         catch (HttpRequestException)
         {
-            throw new ProviderException("Network error");
+            log.Write(url, query, "Network error", null);
+            if (serpApi) failureLog.Write(query, "Network error", null, "No response received.");
+            throw new RetryableProviderException("Network error");
         }
         catch (TaskCanceledException)
         {
-            throw new ProviderException("Network timeout");
+            log.Write(url, query, "Network timeout", null);
+            if (serpApi) failureLog.Write(query, "Network timeout", null, "No response received.");
+            throw new RetryableProviderException("Network timeout");
         }
-        catch (JsonException)
+        using (response)
         {
-            throw new ProviderException("Invalid JSON response");
+            string status = $"HTTP {(int)response.StatusCode}";
+            if (!response.IsSuccessStatusCode)
+            {
+                log.Write(url, query, status, null);
+                if (serpApi)
+                {
+                    JsonNode? errorResponse = null;
+                    string? note = null;
+                    try
+                    {
+                        await using var stream = await response.Content.ReadAsStreamAsync();
+                        errorResponse = await JsonNode.ParseAsync(stream);
+                    }
+                    catch (JsonException)
+                    {
+                        note = "Response was empty or not valid JSON and was omitted for safety.";
+                    }
+                    catch (HttpRequestException)
+                    {
+                        note = "Response body could not be read due to a network error.";
+                    }
+                    catch (IOException)
+                    {
+                        note = "Response body could not be read.";
+                    }
+                    catch (TaskCanceledException)
+                    {
+                        note = "Response body could not be read before timeout.";
+                    }
+                    failureLog.Write(query, status, errorResponse, note);
+                }
+                if (response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+                    (int)response.StatusCode >= 500)
+                {
+                    var retryAfter = response.Headers.RetryAfter;
+                    var delay = retryAfter?.Delta ??
+                        (retryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
+                    throw new RetryableProviderException(status, delay);
+                }
+                throw new ProviderException(status);
+            }
+            JsonNode? parsed;
+            try
+            {
+                await using var stream = await response.Content.ReadAsStreamAsync();
+                parsed = await JsonNode.ParseAsync(stream);
+            }
+            catch (JsonException)
+            {
+                log.Write(url, query, $"{status}; invalid JSON response", null);
+                if (serpApi) failureLog.Write(query, status, null, "Invalid JSON response omitted for safety.");
+                throw new ProviderException("Invalid JSON response");
+            }
+            catch (HttpRequestException)
+            {
+                log.Write(url, query, $"{status}; network error reading response", null);
+                if (serpApi) failureLog.Write(query, status, null, "Network error reading response.");
+                throw new RetryableProviderException("Network error reading response");
+            }
+            catch (IOException)
+            {
+                log.Write(url, query, $"{status}; error reading response", null);
+                if (serpApi) failureLog.Write(query, status, null, "Error reading response.");
+                throw new RetryableProviderException("Error reading response");
+            }
+            catch (TaskCanceledException)
+            {
+                log.Write(url, query, $"{status}; timeout reading response", null);
+                if (serpApi) failureLog.Write(query, status, null, "Timeout reading response.");
+                throw new RetryableProviderException("Timeout reading response");
+            }
+            if (parsed is not JsonObject data)
+            {
+                log.Write(url, query, $"{status}; unexpected response format", null);
+                if (serpApi) failureLog.Write(query, status, parsed, "Unexpected response format.");
+                throw new ProviderException("Unexpected response format");
+            }
+            log.Write(url, query, status, data);
+            if (serpApi && data.ContainsKey("error"))
+            {
+                failureLog.Write(query, status, data);
+                throw new RetryableProviderException("SerpApi rejected the search; check account and quota");
+            }
+            return data;
         }
     }
 
@@ -104,9 +219,6 @@ public sealed class Providers(HttpClient http, Configuration config, State state
     private async Task<JsonObject> SearchAsync(string apiKey, DateTimeOffset now,
         Dictionary<string, string> parameters)
     {
-        if (!state.ReserveSearch(DateOnly.FromDateTime(now.DateTime), config.DailySearchLimit,
-                config.MonthlySearchLimit))
-            throw new QuotaException("SerpApi daily, calendar-month or rolling 31-day request cap reached");
         var query = new Dictionary<string, string>
         {
             ["engine"] = "google_flights", ["api_key"] = apiKey, ["type"] = "1",
@@ -114,10 +226,7 @@ public sealed class Providers(HttpClient http, Configuration config, State state
             ["adults"] = "1", ["sort_by"] = "2"
         };
         foreach (var (key, value) in parameters) query[key] = value;
-        var result = await GetJsonAsync("https://serpapi.com/search", query);
-        if (result.ContainsKey("error"))
-            throw new ProviderException("SerpApi rejected the search; check account and quota");
-        return result;
+        return await GetJsonAsync("https://serpapi.com/search", query, searchTime: now);
     }
 
     private static IEnumerable<JsonObject> FlightResults(JsonObject response)

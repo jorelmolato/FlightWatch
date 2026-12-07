@@ -15,20 +15,20 @@ if (args.Length != 0 && (args.Length != 2 || args[0] != "--config"))
     return 1;
 }
 
+Credentials? credentials = null;
 try
 {
     string configPath = Path.GetFullPath(args.Length == 0 ? "config.json" : args[1]);
     var config = Configuration.Load(configPath);
-    var credentials = new Credentials(
-        Secrets.Require(config.TravelpayoutsTokenEnv),
-        Environment.GetEnvironmentVariable(config.SerpapiKeyEnv),
-        Secrets.Require(config.SmtpUsernameEnv), Secrets.Require(config.SmtpPasswordEnv),
-        Secrets.Require(config.EmailFromEnv), Secrets.Require(config.EmailToEnv));
+    credentials = Secrets.FromConfiguration(config);
     string database = Path.IsPathRooted(config.Database)
         ? config.Database : Path.Combine(Path.GetDirectoryName(configPath)!, config.Database);
     using var state = new State(database);
     using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-    var worker = new Worker(config, state, new Providers(http, config, state), new SmtpEmailSender());
+    string logDirectory = Path.GetDirectoryName(configPath)!;
+    var worker = new Worker(config, state,
+        new Providers(http, config, state, RequestLog.InDirectory(logDirectory),
+            SerpApiFailureLog.InDirectory(logDirectory)), new SmtpEmailSender());
     return await worker.RunAsync(credentials, DateTimeOffset.Now);
 }
 catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or
@@ -38,6 +38,9 @@ catch (Exception ex) when (ex is IOException or InvalidDataException or Unauthor
     System.Security.Authentication.AuthenticationException or System.Net.Sockets.SocketException or
     TimeoutException or OperationCanceledException or ArgumentException or FormatException)
 {
-    Console.Error.WriteLine($"FlightWatch failed: {ex.GetType().Name}: {ex.Message}");
+    var message = ex is SmtpCommandException or SmtpProtocolException or MailKit.Security.AuthenticationException
+        ? "SMTP operation failed; check the email configuration and provider."
+        : Secrets.Redact(ex.Message, credentials);
+    Console.Error.WriteLine($"FlightWatch failed: {ex.GetType().Name}: {message}");
     return 1;
 }

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using FlightWatch;
 using Microsoft.Data.Sqlite;
@@ -11,15 +12,22 @@ public sealed class FlightWatchTests
     private static readonly DateTimeOffset Now = new(2026, 12, 7, 9, 0, 0, TimeSpan.FromHours(8));
     private static readonly Credentials Credentials = new("test-token", "test-key", "user", "password",
         "from@example.test", "to@example.test");
+    private static readonly SerpApiFailureLog NoFailureLog = new((_, _) => { });
 
-    private static Configuration Config(int daily = 7) => new()
+    private static Configuration Config(int daily = 7, bool directCredentials = false) => new()
     {
         Origin = "MNL", Destinations = ["NRT"], PriorityDestinations = ["NRT"],
         MaximumPhp = 15000, MonthsAhead = 6, MinimumStayDays = 3, MaximumStayDays = 14,
         MaxStops = 1, DailySearchLimit = daily, MonthlySearchLimit = 200, PriceDropPhp = 500,
         ResendAfterDays = 7, Database = ":memory:", SmtpHost = "smtp.example.test", SmtpPort = 587,
         SmtpSecurity = "starttls", SmtpUsernameEnv = "USER", SmtpPasswordEnv = "PASSWORD",
-        EmailFromEnv = "FROM", EmailToEnv = "TO", TravelpayoutsTokenEnv = "TOKEN", SerpapiKeyEnv = "KEY"
+        EmailFromEnv = "FROM", EmailToEnv = "TO", TravelpayoutsTokenEnv = "TOKEN", SerpapiKeyEnv = "KEY",
+        SmtpUsername = directCredentials ? "user" : null,
+        SmtpPassword = directCredentials ? "password" : null,
+        EmailFrom = directCredentials ? "from@example.test" : null,
+        EmailTo = directCredentials ? "to@example.test" : null,
+        TravelpayoutsToken = directCredentials ? "test-token" : null,
+        SerpapiKey = directCredentials ? "test-key" : null
     };
 
     private static JsonObject Cached() => JsonNode.Parse("""
@@ -43,6 +51,69 @@ public sealed class FlightWatchTests
 
     private static Candidate Candidate() =>
         Flights.ParseCandidate(Cached(), Config(), DateOnly.FromDateTime(Now.DateTime), Now)!;
+
+    [Fact]
+    public void MissingOrInvalidEnvironmentVariableDoesNotExposeConfiguredValue()
+    {
+        string missing = $"FAKE_SECRET_{Guid.NewGuid():N}";
+        var error = Assert.Throws<InvalidDataException>(() => Secrets.Require(missing, "travelpayouts_token_env"));
+        Assert.Contains("travelpayouts_token_env", error.Message);
+        Assert.DoesNotContain(missing, error.Message);
+
+        string invalid = $"FAKE_SECRET_{Guid.NewGuid():N}\0";
+        var invalidError = Assert.Throws<InvalidDataException>(() => Secrets.Optional(invalid, "serpapi_key_env"));
+        Assert.Contains("serpapi_key_env", invalidError.Message);
+        Assert.DoesNotContain(invalid, invalidError.Message);
+        Assert.DoesNotContain(invalid.TrimEnd('\0'), invalidError.Message);
+    }
+
+    [Fact]
+    public void ReadsCredentialsFromConfigAndRedactsErrors()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"flightwatch-config-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(Config(directCredentials: true),
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower }));
+            var credentials = Secrets.FromConfiguration(Configuration.Load(path));
+            Assert.Equal(Credentials, credentials);
+            string message = Secrets.Redact("test-token test-key password from@example.test", credentials);
+            Assert.DoesNotContain("test-token", message);
+            Assert.DoesNotContain("test-key", message);
+            Assert.DoesNotContain("password", message);
+            Assert.DoesNotContain("from@example.test", message);
+            Assert.Contains("[redacted]", message);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void UsesLegacyEnvironmentSettingsWhenDirectValuesAreAbsent()
+    {
+        string name = $"FLIGHTWATCH_TEST_{Guid.NewGuid():N}";
+        Environment.SetEnvironmentVariable(name, "legacy-value");
+        try
+        {
+            var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+            var json = JsonSerializer.SerializeToNode(Config(), options)!.AsObject();
+            foreach (string field in new[] { "travelpayouts_token", "serpapi_key", "smtp_username",
+                         "smtp_password", "email_from", "email_to" })
+                json[$"{field}_env"] = name;
+            var config = json.Deserialize<Configuration>(options)!;
+            Assert.Equal(new Credentials("legacy-value", "legacy-value", "legacy-value", "legacy-value",
+                "legacy-value", "legacy-value"), Secrets.FromConfiguration(config));
+
+            json["serpapi_key_env"] = null;
+            Assert.Null(Secrets.FromConfiguration(json.Deserialize<Configuration>(options)!).SearchKey);
+
+            json["travelpayouts_token_env"] = null;
+            var error = Assert.Throws<InvalidDataException>(
+                () => Secrets.FromConfiguration(json.Deserialize<Configuration>(options)!));
+            Assert.Contains("travelpayouts_token", error.Message);
+            Assert.DoesNotContain("legacy-value", error.Message);
+        }
+        finally { Environment.SetEnvironmentVariable(name, null); }
+    }
 
     [Fact]
     public void DestinationArrivalDateAndStayBoundariesAreEnforced()
@@ -171,10 +242,10 @@ public sealed class FlightWatchTests
         using var state = new State(":memory:");
         using var http = new HttpClient(new FixtureHandler());
         var email = new FakeEmail();
-        var worker = new Worker(Config(), state, new Providers(http, Config(), state), email);
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(TextWriter.Null), NoFailureLog), email);
         Assert.Equal(0, await worker.RunAsync(Credentials, Now));
         Assert.Single(email.Messages);
-        Assert.Contains("PHP 14500", email.Messages[0]);
+        Assert.Contains("PHP 14,500", email.Messages[0]);
         Assert.Contains("AB 1", email.Messages[0]);
         Assert.Equal(0, await worker.RunAsync(Credentials, Now.AddDays(1)));
         Assert.Single(email.Messages);
@@ -188,7 +259,7 @@ public sealed class FlightWatchTests
         using var state = new State(":memory:");
         using var http = new HttpClient(new FixtureHandler(price, together));
         var email = new FakeEmail();
-        var worker = new Worker(Config(), state, new Providers(http, Config(), state), email);
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(TextWriter.Null), NoFailureLog), email);
         Assert.Equal(0, await worker.RunAsync(Credentials, Now));
         Assert.Contains("UNVERIFIED CACHED LEADS", email.Messages[0]);
         Assert.DoesNotContain("AB 1", email.Messages[0]);
@@ -203,7 +274,7 @@ public sealed class FlightWatchTests
             using var http = new HttpClient(new FixtureHandler());
             var email = new FakeEmail();
             var config = Config(daily: 1);
-            var worker = new Worker(config, state, new Providers(http, config, state), email);
+            var worker = new Worker(config, state, new Providers(http, config, state, new RequestLog(TextWriter.Null), NoFailureLog), email);
             Assert.Equal(1, await worker.RunAsync(missingKey ? Credentials with { SearchKey = null } : Credentials, Now));
             Assert.Contains("UNVERIFIED CACHED LEADS", email.Messages[0]);
             Assert.Contains(missingKey ? "key missing" : "request cap reached", email.Messages[0]);
@@ -214,13 +285,128 @@ public sealed class FlightWatchTests
     public async Task SearchFailureIsReportedWithoutLosingTheCachedLead()
     {
         using var state = new State(":memory:");
-        using var http = new HttpClient(new FixtureHandler(failSearch: true));
+        var handler = new FixtureHandler(failSearch: true);
+        using var http = new HttpClient(handler);
         var email = new FakeEmail();
-        var worker = new Worker(Config(), state, new Providers(http, Config(), state), email);
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(TextWriter.Null), NoFailureLog), email);
         Assert.Equal(1, await worker.RunAsync(Credentials, Now));
         Assert.Contains("HTTP 503", email.Messages[0]);
         Assert.Contains("UNVERIFIED CACHED LEADS", email.Messages[0]);
+        Assert.Equal(3, handler.SearchRequests);
         Assert.False(state.ReserveSearch(DateOnly.FromDateTime(Now.DateTime), 1, 200));
+    }
+
+    [Fact]
+    public async Task RetriesTransientNetworkFailure()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler(networkFailures: 1);
+        using var http = new HttpClient(handler);
+        var email = new FakeEmail();
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(TextWriter.Null), NoFailureLog), email);
+        Assert.Equal(0, await worker.RunAsync(Credentials, Now));
+        Assert.Equal(4, handler.SearchRequests);
+        Assert.Contains("CHECKED ROUND-TRIP OFFER", email.Messages[0]);
+    }
+
+    [Fact]
+    public async Task RetriesProviderErrorAndCountsEveryAttemptAgainstQuota()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler(searchErrors: 1);
+        using var http = new HttpClient(handler);
+        var email = new FakeEmail();
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(TextWriter.Null), NoFailureLog), email);
+        Assert.Equal(0, await worker.RunAsync(Credentials, Now));
+        Assert.Equal(4, handler.SearchRequests);
+        Assert.False(state.ReserveSearch(DateOnly.FromDateTime(Now.DateTime), 4, 200));
+        Assert.Contains("CHECKED ROUND-TRIP OFFER", email.Messages[0]);
+    }
+
+    [Fact]
+    public async Task RetryStopsAtQuotaAndReportsOriginalFailure()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler(failSearch: true);
+        using var http = new HttpClient(handler);
+        var email = new FakeEmail();
+        var config = Config(daily: 1);
+        var worker = new Worker(config, state, new Providers(http, config, state, new RequestLog(TextWriter.Null), NoFailureLog), email);
+        Assert.Equal(1, await worker.RunAsync(Credentials, Now));
+        Assert.Equal(1, handler.SearchRequests);
+        Assert.Contains("request cap reached after HTTP 503", email.Messages[0]);
+    }
+
+    [Fact]
+    public async Task DoesNotRetryPermanentHttpErrors()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler(failSearch: true, searchFailureStatus: HttpStatusCode.Unauthorized);
+        using var http = new HttpClient(handler);
+        var email = new FakeEmail();
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(TextWriter.Null), NoFailureLog), email);
+        Assert.Equal(1, await worker.RunAsync(Credentials, Now));
+        Assert.Equal(1, handler.SearchRequests);
+        Assert.Contains("HTTP 401", email.Messages[0]);
+    }
+
+    [Fact]
+    public async Task DoesNotRetryBeforeLongProviderRetryAfter()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler(failSearch: true, searchFailureStatus: HttpStatusCode.TooManyRequests,
+            retryAfter: TimeSpan.FromMinutes(1));
+        using var http = new HttpClient(handler);
+        var email = new FakeEmail();
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(TextWriter.Null), NoFailureLog), email);
+        Assert.Equal(1, await worker.RunAsync(Credentials, Now));
+        Assert.Equal(1, handler.SearchRequests);
+        Assert.Contains("HTTP 429", email.Messages[0]);
+    }
+
+    [Fact]
+    public async Task RetriesTransientDiscoveryFailure()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler(discoveryFailures: 1);
+        using var http = new HttpClient(handler);
+        var email = new FakeEmail();
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(TextWriter.Null), NoFailureLog), email);
+        Assert.Equal(0, await worker.RunAsync(Credentials, Now));
+        Assert.Equal(8, handler.DiscoveryRequests);
+        Assert.Contains("CHECKED ROUND-TRIP OFFER", email.Messages[0]);
+    }
+
+    [Fact]
+    public void DigestOrdersCountriesAndDatesAcrossBothOfferTypes()
+    {
+        var sample = Candidate();
+        var early = sample with { Destination = "KIX", Departure = new DateOnly(2027, 1, 1) };
+        var late = sample with { Departure = new DateOnly(2027, 2, 1) };
+        var offer = new Verified(late, 14500, [new Segment("AB 1", "MNL", "2027-02-01 10:00",
+            "NRT", "2027-02-01 15:00")], [new Segment("AB 2", "NRT", "2027-02-05 10:00",
+            "MNL", "2027-02-05 15:00")], Now);
+        var china = sample with { Destination = "PVG" };
+        var taiwan = sample with { Destination = "TPE" };
+        var unknown = sample with { Destination = "SIN" };
+        string text = Worker.Digest("MNL", [offer], [taiwan, late with { Destination = "HND" }, early, china, unknown],
+            [], Config().DestinationCountries);
+
+        Assert.True(text.IndexOf("--- CHINA ---", StringComparison.Ordinal) < text.IndexOf("--- JAPAN ---", StringComparison.Ordinal));
+        Assert.True(text.IndexOf("--- JAPAN ---", StringComparison.Ordinal) < text.IndexOf("--- OTHER DESTINATIONS ---", StringComparison.Ordinal));
+        Assert.True(text.IndexOf("--- OTHER DESTINATIONS ---", StringComparison.Ordinal) < text.IndexOf("--- TAIWAN ---", StringComparison.Ordinal));
+        Assert.True(text.IndexOf("MNL -> KIX", StringComparison.Ordinal) < text.IndexOf("MNL -> NRT", StringComparison.Ordinal));
+        Assert.Contains("CHECKED ROUND-TRIP OFFER", text);
+        Assert.Contains("UNVERIFIED CACHED LEADS", text);
+    }
+
+    [Fact]
+    public void HtmlEmailEscapesTextAndPreservesSearchLinks()
+    {
+        string html = SmtpEmailSender.FormatHtml("<script>alert('x')</script>\nhttps://www.aviasales.com/search?a=1&b=2");
+        Assert.DoesNotContain("<script>", html);
+        Assert.Contains("&lt;script&gt;", html);
+        Assert.Contains("href=\"https://www.aviasales.com/search?a=1&amp;b=2\"", html);
     }
 
     [Fact]
@@ -229,11 +415,167 @@ public sealed class FlightWatchTests
         using var state = new State(":memory:");
         using var http = new HttpClient(new FixtureHandler());
         var email = new FakeEmail { Fail = true };
-        var worker = new Worker(Config(), state, new Providers(http, Config(), state), email);
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(TextWriter.Null), NoFailureLog), email);
         await Assert.ThrowsAsync<IOException>(() => worker.RunAsync(Credentials, Now));
         email.Fail = false;
         Assert.Equal(0, await worker.RunAsync(Credentials, Now.AddDays(1)));
         Assert.Single(email.Messages);
+    }
+
+    [Fact]
+    public async Task WritesReadableResultsForEachRequestWithoutSecrets()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"flightwatch-log-{Guid.NewGuid():N}.log");
+        try
+        {
+            using var state = new State(":memory:");
+            using var http = new HttpClient(new FixtureHandler());
+            File.WriteAllText(path, "Earlier run\n");
+            using (var file = new StreamWriter(path, append: true))
+            {
+                var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(file), NoFailureLog), new FakeEmail());
+                Assert.Equal(0, await worker.RunAsync(Credentials, Now));
+            }
+            string text = File.ReadAllText(path);
+            Assert.StartsWith("Earlier run", text);
+            Assert.Contains("api.travelpayouts.com", text);
+            Assert.Contains("Cached fares: 1", text);
+            Assert.Contains("Departure: 2027-01-05", text);
+            Assert.Contains("Price: 14000", text);
+            Assert.Contains("Search stage: outbound flights", text);
+            Assert.Contains("Search stage: return flights", text);
+            Assert.Contains("Search stage: booking options", text);
+            Assert.Contains("Flight: AB 1", text);
+            Assert.Contains("Together price: 14500", text);
+            Assert.DoesNotContain("test-token", text);
+            Assert.DoesNotContain("test-key", text);
+            Assert.DoesNotContain("depart-token", text);
+            Assert.DoesNotContain("book-token", text);
+            Assert.DoesNotContain("/search/example", text);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task LogsFailedRequestsWithoutResponseBodyOrCredentials()
+    {
+        using var state = new State(":memory:");
+        using var http = new HttpClient(new FixtureHandler(failSearch: true));
+        using var text = new StringWriter();
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(text), NoFailureLog), new FakeEmail());
+        Assert.Equal(1, await worker.RunAsync(Credentials, Now));
+        Assert.Contains("Status: HTTP 503", text.ToString());
+        Assert.DoesNotContain("test-key", text.ToString());
+    }
+
+    [Fact]
+    public async Task LogsMalformedResponseAndReportsWriteFailure()
+    {
+        using var state = new State(":memory:");
+        using var http = new HttpClient(new FixtureHandler(invalidJson: true));
+        using var text = new StringWriter();
+        var worker = new Worker(Config(), state, new Providers(http, Config(), state, new RequestLog(text), NoFailureLog), new FakeEmail());
+        Assert.Equal(1, await worker.RunAsync(Credentials, Now));
+        Assert.Contains("invalid JSON response", text.ToString());
+
+        using var failingState = new State(":memory:");
+        var failing = new Worker(Config(), failingState,
+            new Providers(http, Config(), failingState, new RequestLog(new FailingWriter()), NoFailureLog), new FakeEmail());
+        await Assert.ThrowsAsync<IOException>(() => failing.RunAsync(Credentials, Now));
+    }
+
+    [Fact]
+    public async Task CreatesSeparateTimestampedRequestAndRedactedFailureLogs()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"flightwatch-logs-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var state = new State(":memory:");
+            var handler = new FixtureHandler(searchErrors: 1);
+            using var http = new HttpClient(handler);
+            var worker = new Worker(Config(), state,
+                new Providers(http, Config(), state, RequestLog.InDirectory(directory),
+                    SerpApiFailureLog.InDirectory(directory)), new FakeEmail());
+            Assert.Equal(0, await worker.RunAsync(Credentials, Now));
+            var requests = Directory.GetFiles(directory, "flightwatch_request_*.log");
+            Assert.Equal(handler.DiscoveryRequests + handler.SearchRequests, requests.Length);
+            Assert.All(requests, path => Assert.Matches(@"^flightwatch_request_\d{8}_\d{6}_\d{7}\.log$", Path.GetFileName(path)));
+            Assert.All(requests, path =>
+            {
+                string request = File.ReadAllText(path);
+                Assert.DoesNotContain("test-key", request);
+                Assert.DoesNotContain("depart-token", request);
+            });
+            string failure = Assert.Single(Directory.GetFiles(directory, "serpapi_failure_*.log"));
+            Assert.Matches(@"^serpapi_failure_\d{8}_\d{6}_\d{7}\.log$", Path.GetFileName(failure));
+            string text = File.ReadAllText(failure);
+            Assert.Contains("fixture error", text);
+            Assert.Contains("MNL", text);
+            Assert.Contains("NRT", text);
+            Assert.Contains("HTTP 200", text);
+            Assert.DoesNotContain("test-key", text);
+            Assert.DoesNotContain("depart-token", text);
+            Assert.DoesNotContain("returned-secret", text);
+            Assert.DoesNotContain("serpapi.com/search?", text);
+            Assert.Contains("[redacted]", text);
+            using var json = JsonDocument.Parse(text);
+            Assert.Equal("fixture error [redacted]", json.RootElement.GetProperty("response").GetProperty("error").GetString());
+        }
+        finally
+        {
+            foreach (string file in Directory.GetFiles(directory)) File.Delete(file);
+            Directory.Delete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task FailureLogRecordsNetworkAndNonJsonResponsesWithoutSecrets()
+    {
+        foreach (bool network in new[] { true, false })
+        {
+            using var state = new State(":memory:");
+            var handler = new FixtureHandler(networkFailures: network ? 1 : 0, invalidJson: !network);
+            using var http = new HttpClient(handler);
+            var logs = new List<string>();
+            var config = Config(daily: 1);
+            var worker = new Worker(config, state,
+                new Providers(http, config, state, new RequestLog(TextWriter.Null),
+                    new SerpApiFailureLog((_, content) => logs.Add(content))), new FakeEmail());
+            Assert.Equal(1, await worker.RunAsync(Credentials, Now));
+            string text = Assert.Single(logs);
+            Assert.Contains(network ? "No response received" : "Invalid JSON response omitted", text);
+            Assert.DoesNotContain("test-key", text);
+        }
+    }
+
+    [Fact]
+    public async Task FailureLogIncludesSanitizedHttpErrorAndSurfacesWriteErrors()
+    {
+        const string body = """{"error":"Account not authorized","api_key":"test-key"}""";
+        using var state = new State(":memory:");
+        using var http = new HttpClient(new FixtureHandler(failSearch: true,
+            searchFailureStatus: HttpStatusCode.Unauthorized, failureBody: body));
+        var logs = new List<string>();
+        var worker = new Worker(Config(), state,
+            new Providers(http, Config(), state, new RequestLog(TextWriter.Null),
+                new SerpApiFailureLog((_, content) => logs.Add(content))), new FakeEmail());
+        Assert.Equal(1, await worker.RunAsync(Credentials, Now));
+        string text = Assert.Single(logs);
+        Assert.Contains("HTTP 401", text);
+        Assert.Contains("Account not authorized", text);
+        Assert.DoesNotContain("test-key", text);
+
+        using var otherState = new State(":memory:");
+        var failing = new Worker(Config(), otherState,
+            new Providers(http, Config(), otherState, new RequestLog(TextWriter.Null),
+                new SerpApiFailureLog((_, _) => throw new IOException("Failure log unavailable"))), new FakeEmail());
+        await Assert.ThrowsAsync<IOException>(() => failing.RunAsync(Credentials, Now));
+    }
+
+    private sealed class FailingWriter : StringWriter
+    {
+        public override void Write(string? value) => throw new IOException("Log unavailable");
     }
 
     private sealed class FakeEmail : IEmailSender
@@ -248,13 +590,50 @@ public sealed class FlightWatchTests
         }
     }
 
-    private sealed class FixtureHandler(int bookingPrice = 14500, bool together = true, bool failSearch = false) : HttpMessageHandler
+    private sealed class FixtureHandler(int bookingPrice = 14500, bool together = true,
+        bool failSearch = false, bool invalidJson = false, int searchErrors = 0, int discoveryFailures = 0,
+        HttpStatusCode searchFailureStatus = HttpStatusCode.ServiceUnavailable, int networkFailures = 0,
+        TimeSpan? retryAfter = null, string? failureBody = null) : HttpMessageHandler
     {
+        public int SearchRequests { get; private set; }
+        public int DiscoveryRequests { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri!;
+            if (uri.Host == "serpapi.com") SearchRequests++;
+            if (uri.Host == "serpapi.com" && networkFailures-- > 0)
+                throw new HttpRequestException("Fixture network failure");
+            if (uri.Host == "api.travelpayouts.com")
+            {
+                DiscoveryRequests++;
+                if (discoveryFailures-- > 0)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            }
             if (failSearch && uri.Host == "serpapi.com")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            {
+                var failureResponse = new HttpResponseMessage(searchFailureStatus);
+                if (failureBody is not null)
+                    failureResponse.Content = new StringContent(failureBody, Encoding.UTF8, "application/json");
+                if (retryAfter is not null)
+                    failureResponse.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(retryAfter.Value);
+                return Task.FromResult(failureResponse);
+            }
+            if (uri.Host == "serpapi.com" && searchErrors-- > 0)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"error":"fixture error test-key","api_key":"test-key",
+                         "metadata":{"departure_token":"depart-token","client_secret":"returned-secret",
+                         "echo":"depart-token returned-secret",
+                         "url":"https://serpapi.com/search?api_key=test-key"}}
+                        """, Encoding.UTF8, "application/json")
+                });
+            if (invalidJson && uri.Host == "serpapi.com")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{invalid", Encoding.UTF8, "application/json")
+                });
             JsonObject response;
             if (uri.Host == "api.travelpayouts.com")
             {

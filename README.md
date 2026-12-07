@@ -2,7 +2,7 @@
 
 A local, one-shot C# worker that looks for flight leads and emails a digest. It does not book flights. It targets .NET 10 and uses MailKit for SMTP and SQLite for local state.
 
-The previous Python implementation remains in `flightwatch` and `tests` for reference. Both versions use the same configuration, environment variables and SQLite schema. Do not run them concurrently or use separate databases for the same SerpApi account: that can bypass the local request limits.
+The previous Python implementation remains in `flightwatch` and `tests` for reference. It requires the older environment-variable configuration; it cannot use the C# credential fields below. Both versions use the same SQLite schema. Do not run them concurrently or use separate databases for the same SerpApi account: that can bypass the local request limits.
 
 Open `FlightWatch.sln` in Visual Studio to edit the worker and tests together.
 
@@ -32,20 +32,28 @@ Copy-Item config.example.json config.json
 notepad config.json
 ```
 
-Set `smtp_host`, `smtp_port` and `smtp_security` (`starttls` or `ssl`) to the values supplied by your mail provider. Adjust search parameters if desired. Set the following environment variables for the Windows user that will run the task:
+Set `smtp_host`, `smtp_port` and `smtp_security` (`starttls` or `ssl`) to the values supplied by your mail provider. Adjust search parameters if desired. Put your credentials directly in the following fields in `config.json`:
 
-| Variable | Value |
+| Field | Value |
 | --- | --- |
-| `FLIGHTWATCH_TRAVELPAYOUTS_TOKEN` | Travelpayouts token |
-| `FLIGHTWATCH_SERPAPI_KEY` | SerpApi key; optional |
-| `FLIGHTWATCH_SMTP_USERNAME` | SMTP username |
-| `FLIGHTWATCH_SMTP_PASSWORD` | SMTP password or provider-issued app password |
-| `FLIGHTWATCH_EMAIL_FROM` | Sender address authorized by the SMTP provider |
-| `FLIGHTWATCH_EMAIL_TO` | Recipient address |
+| `travelpayouts_token` | Travelpayouts token |
+| `serpapi_key` | SerpApi key; optional |
+| `smtp_username` | SMTP username |
+| `smtp_password` | SMTP password or provider-issued app password |
+| `email_from` | Sender address authorized by the SMTP provider |
+| `email_to` | Recipient address |
 
-Use the Windows user environment settings or a secure local secret-management solution appropriate to your account. Do not paste credentials into source files, command history, a scheduled-task command line or version control. Windows user environment variables are accessible to processes running as that user and are stored in the user's registry; use a separate Windows account with appropriate permissions on a shared machine. Newly set user variables may require a new login or restarting the scheduler session to be inherited. `config.json` and the default SQLite database are ignored by Git; restrict access to them because the database contains travel searches and alert history.
+For Gmail, use `smtp.gmail.com`, port `587`, `starttls`, and an app password, not your Google account password. Do not put credentials in the example file, source code, command history, scheduled-task command line or version control. **`config.json` stores credentials in plaintext**, so restrict file permissions to your Windows account and do not share or back it up insecurely. It and the default SQLite database are ignored by Git.
+
+Existing C# configurations using `*_env` settings still work; a nonempty direct field takes precedence over its corresponding environment variable. Startup errors do not print the configured environment variable names or credential values.
 
 The local database is resolved relative to `config.json` unless configured with an absolute path. Keep it across runs: it tracks quota usage, verification order and previous alerts. Deleting it resets those safeguards.
+
+The email groups checked offers and unverified leads together by country, then departure date. The default airport-to-country mapping covers the example destinations; set `destination_countries` in `config.json` when adding other airports. A supplied mapping replaces the defaults, so include all airports you want labeled; airports without a mapping appear under “Other destinations.” Emails include both a styled HTML version and a plain-text alternative.
+
+The C# worker writes a separate `flightwatch_request_<UTC timestamp>.log` beside `config.json` for each provider request. It records status, search parameters, fares and itinerary details, including results that do not match your budget. SerpApi failures also produce a separate `serpapi_failure_<UTC timestamp>.log` for each failed attempt, with the request parameters and JSON response. Keys, tokens and URLs are redacted; non-JSON responses are omitted because they cannot be reliably sanitized. If no response was received, the failure log says so.
+
+These logs are ignored by Git, but they can contain travel search history and provider error messages: restrict access and delete or rotate them when needed. They are not automatically deleted. A write failure stops the worker and is reported as an error. The old combined `flightwatch-requests.log`, if present, is left unchanged.
 
 ## Run and schedule
 
@@ -61,9 +69,11 @@ For Task Scheduler, publish the worker:
 dotnet publish src\FlightWatch\FlightWatch.csproj -c Release -o D:\source\FlightWatch\publish
 ```
 
-Create a daily task in **Windows Task Scheduler** under the same Windows account that has the environment variables. Set **Program/script** to `D:\source\FlightWatch\publish\FlightWatch.exe`, **Add arguments** to `--config D:\source\FlightWatch\config.json`, and **Start in** to `D:\source\FlightWatch`. The published app requires the .NET 10 runtime. In task settings choose **Do not start a new instance** if the task is already running, and enable **Run task as soon as possible after a scheduled start is missed** if desired. Confirm the selected account's environment and run the task manually once. The computer must be on and able to run the task; an off or sleeping computer cannot monitor fares.
+Create a daily task in **Windows Task Scheduler** under the Windows account that can read `config.json`. Set **Program/script** to `D:\source\FlightWatch\publish\FlightWatch.exe`, **Add arguments** to `--config D:\source\FlightWatch\config.json`, and **Start in** to `D:\source\FlightWatch`. The published app requires the .NET 10 runtime. In task settings choose **Do not start a new instance** if the task is already running, and enable **Run task as soon as possible after a scheduled start is missed** if desired. Run the task manually once. The computer must be on and able to run the task; an off or sleeping computer cannot monitor fares.
 
-The process exits with code 0 on a complete search and 1 on configuration, provider, quota or SMTP errors. Search warnings are included in email if email succeeds. When there are no new leads and no warnings, there is no email. Capture task output in your chosen local monitoring system if you need error details; Task Scheduler's last result alone is not a full log. No automatic retries occur within a run; a later scheduled run tries again. If SMTP fails, alerts are not marked sent.
+The process exits with code 0 on a complete search and 1 on configuration, provider, quota or SMTP errors. Search warnings are included in email if email succeeds. When there are no new leads and no warnings, there is no email. Capture task output in your chosen local monitoring system if you need error details; Task Scheduler's last result alone is not a full log.
+
+Flight-provider requests retry up to twice after network failures, timeouts, HTTP 408, 429 or 5xx responses, and SerpApi error responses. Retries wait one then two seconds, or longer if requested by `Retry-After` (up to 30 seconds; longer delays are left for a later run). Each SerpApi attempt consumes the local quota. Other HTTP errors and malformed responses are not retried. SMTP is not retried automatically because an interrupted send can already have been accepted; if SMTP reports failure, alerts are not marked sent.
 
 ## Quotas, duplicates and limitations
 
