@@ -738,6 +738,8 @@ public sealed class FlightWatchTests
         Assert.Contains("id=\"compare-widget\" class=\"compare-widget\" aria-label=\"Flight comparison\" hidden", initial);
         Assert.Contains("id=\"compare-panel\" class=\"compare-panel\" aria-labelledby=\"compare-heading\" tabindex=\"0\" hidden", initial);
         Assert.Contains("aria-controls=\"compare-panel\" aria-expanded=\"false\"", initial);
+        Assert.Contains("id=\"search-overlay\" class=\"search-overlay\" aria-labelledby=\"search-overlay-heading\"", initial);
+        Assert.Contains("role=\"progressbar\" aria-label=\"Search in progress\"", initial);
 
         using var manifestResponse = await browser.GetAsync("manifest.webmanifest");
         manifestResponse.EnsureSuccessStatusCode();

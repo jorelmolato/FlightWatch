@@ -22,7 +22,7 @@ Run it from the solution directory:
 dotnet run --project src\FlightWatch.Web\FlightWatch.Web.csproj
 ```
 
-Open `http://127.0.0.1:5088` and select **Search flights**. In Visual Studio, set `FlightWatch.Web` as the startup project. To use a different config, append `-- --config <path>` to the command. Searches can take several minutes and can use multiple SerpApi requests.
+Open `http://127.0.0.1:5088` and select **Search flights**. In Visual Studio, set `FlightWatch.Web` as the startup project. To use a different config, append `-- --config <path>` to the command. Searches can take several minutes and can use multiple SerpApi requests. The search overlay blocks page controls while the request runs; its animated progress bar does not indicate how much time remains.
 
 On a supported browser, install the HTTPS website using the browser's install or add-to-home-screen option. The app icon also works as a browser tab icon. Searching requires an internet connection; installed-app storage may be separate from the browser's saved comparisons.
 

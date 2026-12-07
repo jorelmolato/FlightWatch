@@ -1,6 +1,11 @@
 const form = document.getElementById('search-form');
 const tripMode = document.getElementById('trip-mode');
 const modeFilters = document.querySelectorAll('[data-trip-mode]');
+const searchButton = form.querySelector('button');
+const searchButtonLabel = searchButton.innerHTML;
+const searchStatus = form.querySelector('.search-status');
+const searchOverlay = document.getElementById('search-overlay');
+let searchInProgress = false;
 
 function updateTripMode() {
     modeFilters.forEach((section) => {
@@ -13,11 +18,29 @@ function updateTripMode() {
 tripMode.addEventListener('change', updateTripMode);
 updateTripMode();
 
-form.addEventListener('submit', () => {
-    const button = form.querySelector('button');
-    button.disabled = true;
-    button.textContent = 'Searching...';
-    form.querySelector('.search-status').hidden = false;
+form.addEventListener('submit', (event) => {
+    if (searchInProgress) {
+        event.preventDefault();
+        return;
+    }
+    searchOverlay.showModal();
+    searchInProgress = true;
+    searchButton.disabled = true;
+    searchButton.textContent = 'Searching...';
+    searchStatus.hidden = false;
+});
+
+searchOverlay.addEventListener('cancel', (event) => event.preventDefault());
+searchOverlay.addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') event.preventDefault();
+});
+window.addEventListener('pageshow', (event) => {
+    if (!event.persisted || !searchInProgress) return;
+    searchOverlay.close();
+    searchInProgress = false;
+    searchButton.disabled = false;
+    searchButton.innerHTML = searchButtonLabel;
+    searchStatus.hidden = true;
 });
 
 const compareKey = 'flightwatch.compare.v1';
@@ -80,7 +103,7 @@ function setCompareOpen(open) {
 
 compareToggle.addEventListener('click', () => setCompareOpen(comparePanel.hidden));
 document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || comparePanel.hidden) return;
+    if (event.key !== 'Escape' || comparePanel.hidden || searchOverlay.open) return;
     const focusWasInside = comparePanel.contains(document.activeElement);
     setCompareOpen(false);
     if (focusWasInside) compareToggle.focus();
