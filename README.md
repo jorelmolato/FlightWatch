@@ -12,7 +12,7 @@ Open `FlightWatch.sln` in Visual Studio to edit the worker and tests together.
 
 **Verify with SerpApi** starts unchecked, so no SerpApi requests are made and Travelpayouts cached leads are shown instead. Those leads are unverified: availability and prices may be stale, and cabin, actual stay and stops may not meet your filters. Check the box to verify offers; round-trip leads that cannot be verified are counted but not displayed.
 
-Choose **One-way legs** to find individual outbound and return-direction flights departing within the selected date window, each strictly below the adjustable per-leg PHP budget (default PHP 5,000). No matching opposite leg or stay-length range is required. The round-trip budget does not apply. Verification uses one-way search prices, not booking quotes, and makes at most 20 SerpApi requests per search including retries, even in development mode. With verification off, cached leads may be stale and their cabin and stops are not confirmed. Each leg is independent, not a protected round trip.
+Choose **One-way legs** to find individual outbound and return-direction flights departing within the selected date window, each strictly below the adjustable per-leg PHP budget (default PHP 5,000). Results are grouped into outbound and inbound containers. No matching opposite leg or stay-length range is required. The round-trip budget does not apply. Verification uses one-way search prices, not booking quotes, and makes at most 20 SerpApi requests per search including retries, even in development mode. With verification off, cached leads may be stale and their cabin and stops are not confirmed. Each leg is independent, not a protected round trip.
 
 Run it from the solution directory:
 
@@ -53,7 +53,7 @@ Compress-Archive publish\web\* publish\web.zip -Force
 az webapp deploy -g flightwatch-rg -n <unique-name> --src-path publish\web.zip --type zip
 ```
 
-Change search defaults by editing `src\FlightWatch.Web\config.azure.json` and redeploying. The F1 plan is free, but Key Vault operations are billed at small per-operation rates and higher plans cost more.
+Change search defaults by editing `src\FlightWatch.Web\config.azure.json` and redeploying. Its destinations include South Korea (ICN, PUS) and Vietnam (HAN, SGN, DAD). Local searches use the destinations in `config.json`, which is shared with the worker. The F1 plan is free, but Key Vault operations are billed at small per-operation rates and higher plans cost more.
 
 ## What it searches
 

@@ -68,6 +68,10 @@
         .empty h3 { margin: 0 0 7px; font-size: 17px; }
         .empty p { margin: 0 auto; max-width: 400px; }
         .country { margin: 23px 0 10px; font-size: 12px; font-weight: 750; text-transform: uppercase; letter-spacing: .1em; color: #687c97; }
+        .leg-group { background: #edf2fa; border: 1px solid #dce5f2; border-radius: 16px; padding: 18px; margin-bottom: 16px; }
+        .leg-group h3 { margin: 0; font-size: 17px; }
+        .leg-group .country { margin-top: 16px; }
+        .leg-group .card:last-child { margin-bottom: 0; }
         .card { padding: 20px 22px; margin-bottom: 12px; box-shadow: 0 3px 14px #2c497008; }
         .card-top { display: flex; justify-content: space-between; gap: 15px; align-items: start; }
         .route { margin: 0; font-size: 19px; font-weight: 750; letter-spacing: -.02em; }
@@ -137,7 +141,7 @@
         </aside>
 
         <main>
-            <div class="results-head"><h2>Flight listings</h2><span class="muted">Sorted by country, then departure</span></div>
+            <div class="results-head"><h2>Flight listings</h2><span class="muted">@(Model.SeparateOneWay ? "Grouped by direction and country, then departure" : "Sorted by country, then departure")</span></div>
             @if (Model.Config.DevelopmentMode)
             {
                 <div class="notice"><strong>Development mode is on.</strong> Local SerpApi limits are disabled. Provider quotas and charges still apply.</div>
@@ -172,46 +176,51 @@
                     <p class="muted">A search may take several minutes.</p>
                 </div>
             }
-            else if (oneWayLegs is { Count: > 0 })
+            else if (Model.SeparateOneWay)
             {
-                @if (!Model.UseSerpApi)
+                @if (!Model.UseSerpApi && oneWayLegs is { Count: > 0 })
                 {
                     <div class="notice"><strong>Unverified cached one-way leads.</strong> Prices may be stale; cabin and stops have not been verified.</div>
                 }
-                @foreach (var group in oneWayLegs.GroupBy(LegCountry, StringComparer.OrdinalIgnoreCase))
+                @foreach (bool outbound in new[] { true, false })
                 {
-                    <h3 class="country">@group.Key</h3>
-                    @foreach (var leg in group)
-                    {
-                        <article class="card">
-                            <div class="card-top">
-                                <div>
-                                    <h4 class="route">@leg.Lead.Origin &rarr; @leg.Lead.Destination</h4>
-                                    <p class="dates">Depart @leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) &nbsp;&middot;&nbsp; @(leg.Lead.Origin == Model.Origin.ToUpperInvariant() ? "Outbound" : "Return")</p>
-                                </div>
-                                <div class="price">PHP @leg.Price.ToString("#,##0.##", CultureInfo.InvariantCulture)<small>per person &middot; one way</small></div>
-                            </div>
-                            <span class="badge @(Model.UseSerpApi ? "" : "unverified")">@(Model.UseSerpApi ? "Checked one-way search price" : "Unverified cached lead")</span>
-                            @foreach (var segment in leg.Segments)
+                    var direction = outbound ? "outbound" : "inbound";
+                    var directionLegs = (oneWayLegs ?? []).Where(leg =>
+                        (leg.Lead.Origin == Model.Origin.ToUpperInvariant()) == outbound).ToList();
+                    <section class="leg-group" aria-labelledby="@(direction)-heading">
+                        <h3 id="@(direction)-heading">@(outbound ? "Outbound flights" : "Inbound flights")</h3>
+                        @if (directionLegs.Count == 0)
+                        {
+                            <p class="muted">No matching @direction flights found.</p>
+                        }
+                        @foreach (var group in directionLegs.GroupBy(LegCountry, StringComparer.OrdinalIgnoreCase))
+                        {
+                            <h4 class="country">@group.Key</h4>
+                            @foreach (var leg in group)
                             {
-                                <div class="segment"><strong>@segment.FlightNumber</strong><br>@segment.DepartureAirport @segment.DepartureTime &rarr; @segment.ArrivalAirport @segment.ArrivalTime</div>
+                                <article class="card">
+                                    <div class="card-top">
+                                        <div>
+                                            <h4 class="route">@leg.Lead.Origin &rarr; @leg.Lead.Destination</h4>
+                                            <p class="dates">Depart @leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) &nbsp;&middot;&nbsp; @(outbound ? "Outbound" : "Inbound")</p>
+                                        </div>
+                                        <div class="price">PHP @leg.Price.ToString("#,##0.##", CultureInfo.InvariantCulture)<small>per person &middot; one way</small></div>
+                                    </div>
+                                    <span class="badge @(Model.UseSerpApi ? "" : "unverified")">@(Model.UseSerpApi ? "Checked one-way search price" : "Unverified cached lead")</span>
+                                    @foreach (var segment in leg.Segments)
+                                    {
+                                        <div class="segment"><strong>@segment.FlightNumber</strong><br>@segment.DepartureAirport @segment.DepartureTime &rarr; @segment.ArrivalAirport @segment.ArrivalTime</div>
+                                    }
+                                    @if (leg.Lead.Link.Length > 0)
+                                    {
+                                        <div class="card-foot"><a href="@leg.Lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a></div>
+                                    }
+                                </article>
                             }
-                            @if (leg.Lead.Link.Length > 0)
-                            {
-                                <div class="card-foot"><a href="@leg.Lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a></div>
-                            }
-                        </article>
-                    }
+                        }
+                    </section>
                 }
                 <p class="footnote">Each flight is independent; no return journey is guaranteed. Cached search links may not match checked flights. Fares, availability, baggage and other fees can change.</p>
-            }
-            else if (Model.SeparateOneWay)
-            {
-                <div class="empty">
-                    <div class="empty-icon" aria-hidden="true">&#8981;</div>
-                    <h3>No matching one-way legs found</h3>
-                    <p class="muted">Provider coverage and verification limits can affect results. Try a different budget or date window.</p>
-                </div>
             }
             else if (leads is { Count: > 0 })
             {

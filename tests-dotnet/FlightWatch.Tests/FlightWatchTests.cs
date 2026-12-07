@@ -556,6 +556,40 @@ public sealed class FlightWatchTests
         Assert.Empty(handler.Requests);
     }
 
+    [Theory]
+    [InlineData("South Korea", "ICN,PUS", false)]
+    [InlineData("South Korea", "ICN,PUS", true)]
+    [InlineData("Vietnam", "HAN,SGN,DAD", false)]
+    [InlineData("Vietnam", "HAN,SGN,DAD", true)]
+    public async Task WebAzureDestinationsSearchOnlyTheSelectedCountry(string country, string airportList, bool oneWayMode)
+    {
+        var config = Configuration.Load(Path.Combine(AppContext.BaseDirectory, "config.azure.json"), searchOnly: true);
+        Assert.Contains(country, config.CountryNames());
+        var airports = airportList.Split(',');
+        using var state = new State(":memory:");
+        var handler = new OneWayFixtureHandler();
+        using var http = new HttpClient(handler);
+        var oneWay = new OneWaySearch(http, config, state, NullLogger<OneWaySearch>.Instance);
+        var search = new FlightSearchService(config, state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog),
+            "test-token", null, oneWay);
+        var options = new SearchOptions("MNL", 15000, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 9),
+            false, oneWayMode, 5000, country);
+
+        await search.SearchAsync(options, Now);
+
+        Assert.NotEmpty(handler.Requests);
+        foreach (var airport in airports)
+        {
+            Assert.Contains(handler.Requests, uri => uri.Query.Contains($"destination={airport}"));
+            if (oneWayMode)
+                Assert.Contains(handler.Requests, uri => uri.Query.Contains($"origin={airport}"));
+        }
+        Assert.All(handler.Requests, uri =>
+            Assert.Contains(airports, airport => uri.Query.Contains($"destination={airport}") ||
+                (oneWayMode && uri.Query.Contains($"origin={airport}"))));
+    }
+
     [Fact]
     public async Task WebOneWayLegsAreIndependentAndBothDirectionsUseTheDateWindow()
     {
@@ -693,6 +727,13 @@ public sealed class FlightWatchTests
         var initial = await browser.GetStringAsync("");
         var token = Regex.Match(initial, "name=\"__RequestVerificationToken\" type=\"hidden\" value=\"([^\"]+)\"").Groups[1].Value;
         Assert.NotEmpty(token);
+        static string DirectionSection(string html, string direction)
+        {
+            var section = Regex.Match(html, $"<section class=\"leg-group\" aria-labelledby=\"{direction}-heading\">(.*?)</section>",
+                RegexOptions.Singleline);
+            Assert.True(section.Success);
+            return section.Groups[1].Value;
+        }
         foreach (bool verify in new[] { false, true })
         {
             var form = new Dictionary<string, string>
@@ -710,10 +751,26 @@ public sealed class FlightWatchTests
             Assert.DoesNotContain("PHP 8,500", html);
             Assert.Contains(verify ? "Checked one-way search price" : "Unverified cached lead", html);
             Assert.Contains("per person &middot; one way", html);
-            Assert.Contains("MNL &rarr; NRT", html);
-            Assert.Contains("NRT &rarr; MNL", html);
+            var outbound = DirectionSection(html, "outbound");
+            var inbound = DirectionSection(html, "inbound");
+            Assert.Contains("MNL &rarr; NRT", outbound);
+            Assert.DoesNotContain("NRT &rarr; MNL", outbound);
+            Assert.Contains("NRT &rarr; MNL", inbound);
+            Assert.DoesNotContain("MNL &rarr; NRT", inbound);
         }
         Assert.Equal(2, handler.SearchRequests);
+        foreach (var (date, missingDirection) in new[] { (departure, "inbound"), (returning, "outbound") })
+        {
+            using var response = await browser.PostAsync("", new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["__RequestVerificationToken"] = token, ["Origin"] = "MNL",
+                ["From"] = date.ToString("yyyy-MM-dd"), ["To"] = date.ToString("yyyy-MM-dd"),
+                ["SeparateOneWay"] = "true", ["PerLegMaximumPhp"] = "5000"
+            }));
+            response.EnsureSuccessStatusCode();
+            var html = await response.Content.ReadAsStringAsync();
+            Assert.Contains($"No matching {missingDirection} flights found.", DirectionSection(html, missingDirection));
+        }
         int requests = handler.Requests.Count;
         using var invalid = await browser.PostAsync("", new FormUrlEncodedContent(new Dictionary<string, string>
         {

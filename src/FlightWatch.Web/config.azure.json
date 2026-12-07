@@ -1,6 +1,6 @@
 {
   "origin": "MNL",
-  "destinations": ["NRT", "HND", "KIX", "TPE", "PVG", "SHA"],
+  "destinations": ["NRT", "HND", "KIX", "TPE", "PVG", "SHA", "ICN", "PUS", "HAN", "SGN", "DAD"],
   "priority_destinations": ["NRT", "HND", "KIX"],
   "destination_countries": {
     "NRT": "Japan",
@@ -8,7 +8,12 @@
     "KIX": "Japan",
     "TPE": "Taiwan",
     "PVG": "China",
-    "SHA": "China"
+    "SHA": "China",
+    "ICN": "South Korea",
+    "PUS": "South Korea",
+    "HAN": "Vietnam",
+    "SGN": "Vietnam",
+    "DAD": "Vietnam"
   },
   "maximum_php": 15000,
   "months_ahead": 6,
