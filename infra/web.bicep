@@ -13,14 +13,15 @@ param entraClientId string
 @description('Client secret of the Entra app registration, stored as an app setting for App Service authentication.')
 param entraClientSecret string
 
-param planSku string = 'B1'
+@allowed([ 'F1', 'B1', 'B2', 'S1' ])
+@description('F1 is the free tier (no always-on, shared CPU quota).')
+param planSku string = 'F1'
 
 resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
   name: '${webAppName}-plan'
   location: location
-  kind: 'linux'
+  kind: 'app'
   sku: { name: planSku }
-  properties: { reserved: true }
 }
 
 resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
@@ -38,16 +39,18 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
 resource web 'Microsoft.Web/sites@2023-12-01' = {
   name: webAppName
   location: location
-  kind: 'app,linux'
+  kind: 'app'
   identity: { type: 'SystemAssigned' }
   properties: {
     serverFarmId: plan.id
     httpsOnly: true
     siteConfig: {
-      linuxFxVersion: 'DOTNETCORE|10.0'
+      netFrameworkVersion: 'v10.0'
+      metadata: [ { name: 'CURRENT_STACK', value: 'dotnet' } ]
       minTlsVersion: '1.2'
       ftpsState: 'Disabled'
-      alwaysOn: true
+      alwaysOn: planSku != 'F1'
+      use32BitWorkerProcess: planSku == 'F1'
       // The app keeps quota state and anti-forgery keys in memory, so it must stay on one instance.
       numberOfWorkers: 1
       appSettings: [

@@ -29,7 +29,7 @@ The website sends no email and writes no flight data, request logs, quota databa
 Only `FlightWatch.Web` is deployed; the console worker is not. When the `FLIGHTWATCH_KEY_VAULT_URI` app setting is present the website runs in Azure mode: it listens on the platform port, reads non-secret defaults from the bundled `config.azure.json`, and loads the `travelpayouts-token` and (optional) `serpapi-key` secrets from Key Vault using the app's managed identity. No credentials are stored in app settings or source. Requests are rejected with 401 unless App Service authentication (Microsoft Entra) has signed the caller in, because the site spends your API quota.
 
 1. Register an app in Microsoft Entra (web platform, redirect URI `https://<webAppName>.azurewebsites.net/.auth/login/aad/callback`, ID tokens enabled), create a client secret, and set **Assignment required** on its enterprise application so only you can sign in.
-2. Deploy `infra\web.bicep` (App Service plan, web app with managed identity and Entra sign-in, and an RBAC Key Vault granting the app **Key Vault Secrets User**). It runs a single instance because quota state is in memory.
+2. Deploy `infra\web.bicep` (a Windows App Service plan on the free F1 tier by default, running .NET 10; pass `planSku=B1` for always-on. It also creates the web app with managed identity and Entra sign-in, and an RBAC Key Vault granting the app **Key Vault Secrets User**). It runs a single instance because quota state is in memory. On F1 the app sleeps when idle and has a daily CPU quota.
 
 ```powershell
 az group create -n flightwatch-rg -l southeastasia
@@ -52,7 +52,7 @@ Compress-Archive publish\web\* publish\web.zip -Force
 az webapp deploy -g flightwatch-rg -n <unique-name> --src-path publish\web.zip --type zip
 ```
 
-Change search defaults by editing `src\FlightWatch.Web\config.azure.json` and redeploying. The App Service plan, Key Vault and Entra sign-in are billable Azure resources.
+Change search defaults by editing `src\FlightWatch.Web\config.azure.json` and redeploying. The F1 plan is free, but Key Vault operations are billed at small per-operation rates and higher plans cost more.
 
 ## What it searches
 
