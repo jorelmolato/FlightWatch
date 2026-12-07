@@ -19,6 +19,7 @@ public sealed class Configuration
     public required int MaxStops { get; init; }
     public required int DailySearchLimit { get; init; }
     public required int MonthlySearchLimit { get; init; }
+    public bool DevelopmentMode { get; init; }
     public required int PriceDropPhp { get; init; }
     public required int ResendAfterDays { get; init; }
     public required string Database { get; init; }
@@ -37,6 +38,28 @@ public sealed class Configuration
     public string? EmailToEnv { get; init; }
     public string? TravelpayoutsTokenEnv { get; init; }
     public string? SerpapiKeyEnv { get; init; }
+
+    public static string ResolvePath(string? requestedPath, string workingDirectory, string applicationDirectory)
+    {
+        if (requestedPath is not null) return Path.GetFullPath(requestedPath, workingDirectory);
+
+        string localPath = Path.GetFullPath("config.json", workingDirectory);
+        if (File.Exists(localPath)) return localPath;
+
+        foreach (string start in new[] { workingDirectory, applicationDirectory })
+        {
+            for (var directory = new DirectoryInfo(start); directory is not null; directory = directory.Parent)
+            {
+                if (!File.Exists(Path.Combine(directory.FullName, "FlightWatch.sln"))) continue;
+                string solutionConfig = Path.Combine(directory.FullName, "config.json");
+                if (File.Exists(solutionConfig)) return solutionConfig;
+                break;
+            }
+        }
+        throw new FileNotFoundException(
+            "Could not find config.json in the working directory or FlightWatch solution folder. " +
+            "Create it from config.example.json or specify its path with --config.");
+    }
 
     public static Configuration Load(string path)
     {

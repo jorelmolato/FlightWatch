@@ -47,15 +47,19 @@ For Gmail, use `smtp.gmail.com`, port `587`, `starttls`, and an app password, no
 
 Existing C# configurations using `*_env` settings still work; a nonempty direct field takes precedence over its corresponding environment variable. Startup errors do not print the configured environment variable names or credential values.
 
+Set `"development_mode": true` in `config.json` to bypass FlightWatch's local SerpApi daily, calendar-month and rolling 31-day limits. It defaults to `false` when omitted. **This does not bypass SerpApi's own quotas or billing and can incur charges.** Requests, including retries, are still recorded; when development mode is turned off, they count toward the normal limits.
+
 The local database is resolved relative to `config.json` unless configured with an absolute path. Keep it across runs: it tracks quota usage, verification order and previous alerts. Deleting it resets those safeguards.
 
 The email groups checked offers and unverified leads together by country, then departure date. The default airport-to-country mapping covers the example destinations; set `destination_countries` in `config.json` when adding other airports. A supplied mapping replaces the defaults, so include all airports you want labeled; airports without a mapping appear under “Other destinations.” Emails include both a styled HTML version and a plain-text alternative.
 
-The C# worker writes a separate `flightwatch_request_<UTC timestamp>.log` beside `config.json` for each provider request. It records status, search parameters, fares and itinerary details, including results that do not match your budget. SerpApi failures also produce a separate `serpapi_failure_<UTC timestamp>.log` for each failed attempt, with the request parameters and JSON response. Keys, tokens and URLs are redacted; non-JSON responses are omitted because they cannot be reliably sanitized. If no response was received, the failure log says so.
+The C# worker creates a `logs` folder beside `config.json` and writes a separate `flightwatch_request_<UTC timestamp>.log` there for each provider request. It records status, search parameters, fares and itinerary details, including results that do not match your budget. SerpApi failures also produce a separate `serpapi_failure_<UTC timestamp>.log` for each failed attempt, with the request parameters and JSON response. Keys, tokens and URLs are redacted; non-JSON responses are omitted because they cannot be reliably sanitized. If no response was received, the failure log says so.
 
-These logs are ignored by Git, but they can contain travel search history and provider error messages: restrict access and delete or rotate them when needed. They are not automatically deleted. A write failure stops the worker and is reported as an error. The old combined `flightwatch-requests.log`, if present, is left unchanged.
+These logs are ignored by Git, but they can contain travel search history and provider error messages: restrict access and delete or rotate them when needed. They are not automatically deleted. A write failure stops the worker and is reported as an error. Existing logs are not automatically moved.
 
 ## Run and schedule
+
+In Visual Studio, open `FlightWatch.sln`, set `FlightWatch` as the startup project, and run it. With no `--config` argument, the worker looks in the current working directory first, then in the FlightWatch solution folder containing `config.json`. An explicit `--config` path always takes precedence.
 
 From the project directory:
 
@@ -77,7 +81,7 @@ Flight-provider requests retry up to twice after network failures, timeouts, HTT
 
 ## Quotas, duplicates and limitations
 
-- The worker reserves each SerpApi request before sending, including follow-up requests and failed requests. Default safety limits are 7 requests per local day and 200 per calendar month **and** rolling 31 days. Limits can be lowered in configuration but not raised above these defaults.
+- The worker reserves each SerpApi request before sending, including follow-up requests and failed requests. With development mode off, safety limits default to 7 requests per local day and 200 per calendar month **and** rolling 31 days. Limits can be lowered in configuration but not raised above these defaults; development mode bypasses their enforcement.
 - These are conservative local limits, not provider billing controls. Other applications sharing your account, different provider billing periods, multiple copies of the database, changed pricing or clock changes can affect actual usage. Keep the provider account on the free plan and monitor its own usage.
 - Cached leads are not filtered by destination stay length because the cached response does not reliably supply arrival time. Clearly marked unverified leads can therefore turn out not to meet the 3–14-day requirement. Results missing currency are interpreted as PHP only because PHP was explicitly requested; results explicitly denominated in another currency are rejected.
 - Notifications are deduplicated by route/date for cached leads and flight segments for checked offers. They repeat after seven days or a price drop of at least PHP 500 by default. Deduplication is recorded only after SMTP accepts the message; acceptance does not guarantee delivery.

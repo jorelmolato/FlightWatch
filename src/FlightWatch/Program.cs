@@ -18,14 +18,18 @@ if (args.Length != 0 && (args.Length != 2 || args[0] != "--config"))
 Credentials? credentials = null;
 try
 {
-    string configPath = Path.GetFullPath(args.Length == 0 ? "config.json" : args[1]);
+    string configPath = Configuration.ResolvePath(args.Length == 0 ? null : args[1],
+        Directory.GetCurrentDirectory(), AppContext.BaseDirectory);
     var config = Configuration.Load(configPath);
+    if (config.DevelopmentMode)
+        Console.Error.WriteLine("WARNING: Development mode disables local SerpApi quota limits; provider charges may apply.");
     credentials = Secrets.FromConfiguration(config);
     string database = Path.IsPathRooted(config.Database)
         ? config.Database : Path.Combine(Path.GetDirectoryName(configPath)!, config.Database);
     using var state = new State(database);
     using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-    string logDirectory = Path.GetDirectoryName(configPath)!;
+    string logDirectory = Path.Combine(Path.GetDirectoryName(configPath)!, "logs");
+    Directory.CreateDirectory(logDirectory);
     var worker = new Worker(config, state,
         new Providers(http, config, state, RequestLog.InDirectory(logDirectory),
             SerpApiFailureLog.InDirectory(logDirectory)), new SmtpEmailSender());

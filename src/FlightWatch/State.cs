@@ -26,7 +26,7 @@ public sealed class State : IDisposable
         command.ExecuteNonQuery();
     }
 
-    public bool ReserveSearch(DateOnly today, int daily, int monthly)
+    public bool ReserveSearch(DateOnly today, int daily, int monthly, bool bypassQuota = false)
     {
         string day = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         using var transaction = connection.BeginTransaction(deferred: false);
@@ -44,7 +44,8 @@ public sealed class State : IDisposable
         using (var reader = count.ExecuteReader())
         {
             reader.Read();
-            if (reader.GetInt64(0) >= daily || reader.GetInt64(1) >= monthly || reader.GetInt64(2) >= monthly)
+            if (!bypassQuota &&
+                (reader.GetInt64(0) >= daily || reader.GetInt64(1) >= monthly || reader.GetInt64(2) >= monthly))
                 return false;
         }
         using var insert = connection.CreateCommand();

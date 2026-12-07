@@ -26,7 +26,7 @@ public sealed class Providers(HttpClient http, Configuration config, State state
         {
             if (searchTime is not null &&
                 !state.ReserveSearch(DateOnly.FromDateTime(searchTime.Value.DateTime),
-                    config.DailySearchLimit, config.MonthlySearchLimit))
+                    config.DailySearchLimit, config.MonthlySearchLimit, config.DevelopmentMode))
                 throw new QuotaException("SerpApi daily, calendar-month or rolling 31-day request cap reached" +
                     (lastFailure is null ? "" : $" after {lastFailure.Message}"));
             try

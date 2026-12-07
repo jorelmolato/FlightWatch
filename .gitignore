@@ -8,6 +8,7 @@ bin/
 obj/
 TestResults/
 publish/
+/logs/
 flightwatch-requests.log
 flightwatch_request_*.log
 serpapi_failure_*.log

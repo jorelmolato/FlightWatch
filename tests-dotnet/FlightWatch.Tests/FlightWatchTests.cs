@@ -1,4 +1,5 @@
 using System.Net;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -14,11 +15,11 @@ public sealed class FlightWatchTests
         "from@example.test", "to@example.test");
     private static readonly SerpApiFailureLog NoFailureLog = new((_, _) => { });
 
-    private static Configuration Config(int daily = 7, bool directCredentials = false) => new()
+    private static Configuration Config(int daily = 7, bool directCredentials = false, bool developmentMode = false) => new()
     {
         Origin = "MNL", Destinations = ["NRT"], PriorityDestinations = ["NRT"],
         MaximumPhp = 15000, MonthsAhead = 6, MinimumStayDays = 3, MaximumStayDays = 14,
-        MaxStops = 1, DailySearchLimit = daily, MonthlySearchLimit = 200, PriceDropPhp = 500,
+        MaxStops = 1, DailySearchLimit = daily, MonthlySearchLimit = 200, DevelopmentMode = developmentMode, PriceDropPhp = 500,
         ResendAfterDays = 7, Database = ":memory:", SmtpHost = "smtp.example.test", SmtpPort = 587,
         SmtpSecurity = "starttls", SmtpUsernameEnv = "USER", SmtpPasswordEnv = "PASSWORD",
         EmailFromEnv = "FROM", EmailToEnv = "TO", TravelpayoutsTokenEnv = "TOKEN", SerpapiKeyEnv = "KEY",
@@ -85,6 +86,68 @@ public sealed class FlightWatchTests
             Assert.Contains("[redacted]", message);
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task FindsSolutionConfigWhenStartedFromProjectDirectory()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"flightwatch-solution-{Guid.NewGuid():N}");
+        string src = Path.Combine(root, "src");
+        string project = Path.Combine(src, "FlightWatch");
+        string unrelated = root + "-unrelated";
+        string solution = Path.Combine(root, "FlightWatch.sln");
+        string configPath = Path.Combine(root, "config.json");
+        string localConfig = Path.Combine(project, "config.json");
+        Directory.CreateDirectory(project);
+        Directory.CreateDirectory(unrelated);
+        try
+        {
+            File.WriteAllText(solution, "");
+            var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+            var config = JsonSerializer.SerializeToNode(Config(), options)!.AsObject();
+            foreach (string field in new[] { "travelpayouts_token", "serpapi_key", "smtp_username",
+                         "smtp_password", "email_from", "email_to" })
+                config[$"{field}_env"] = null;
+            File.WriteAllText(configPath, config.ToJsonString());
+
+            Assert.Equal(configPath, Configuration.ResolvePath(null, project, project));
+            Assert.Equal(configPath, Configuration.ResolvePath(null, unrelated, project));
+            Assert.Equal(Path.Combine(project, "missing.json"),
+                Configuration.ResolvePath("missing.json", project, project));
+            File.WriteAllText(localConfig, "{}");
+            Assert.Equal(localConfig, Configuration.ResolvePath(null, project, project));
+            File.Delete(localConfig);
+
+            var start = new ProcessStartInfo("dotnet")
+            {
+                WorkingDirectory = project,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            start.ArgumentList.Add(typeof(Configuration).Assembly.Location);
+            using var process = Process.Start(start)!;
+            Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+            Task<string> stderr = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            Assert.Equal(1, process.ExitCode);
+            Assert.Contains("Required setting travelpayouts_token is missing", await stderr);
+            Assert.DoesNotContain("Could not find", await stdout);
+            File.Delete(configPath);
+            var error = Assert.Throws<FileNotFoundException>(() =>
+                Configuration.ResolvePath(null, project, project));
+            Assert.Contains("--config", error.Message);
+        }
+        finally
+        {
+            File.Delete(localConfig);
+            File.Delete(configPath);
+            File.Delete(solution);
+            Directory.Delete(project);
+            Directory.Delete(src);
+            Directory.Delete(root);
+            Directory.Delete(unrelated);
+        }
     }
 
     [Fact]
@@ -186,6 +249,37 @@ public sealed class FlightWatchTests
     }
 
     [Fact]
+    public void DevelopmentReservationsBypassLimitsButRemainCounted()
+    {
+        using var state = new State(":memory:");
+        var date = new DateOnly(2026, 12, 31);
+        for (int i = 0; i < 205; i++)
+            Assert.True(state.ReserveSearch(date, 7, 200, bypassQuota: true));
+
+        Assert.False(state.ReserveSearch(date, 7, 200));
+        Assert.False(state.ReserveSearch(date.AddDays(1), 7, 200));
+        Assert.True(state.ReserveSearch(date.AddDays(31), 7, 200));
+    }
+
+    [Fact]
+    public void DevelopmentModeDefaultsOffAndLoadsFromJson()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"flightwatch-dev-{Guid.NewGuid():N}.json");
+        try
+        {
+            var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+            var json = JsonSerializer.SerializeToNode(Config(), options)!.AsObject();
+            json.Remove("development_mode");
+            File.WriteAllText(path, json.ToJsonString());
+            Assert.False(Configuration.Load(path).DevelopmentMode);
+            json["development_mode"] = true;
+            File.WriteAllText(path, json.ToJsonString());
+            Assert.True(Configuration.Load(path).DevelopmentMode);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void DeduplicationRequiresPriceDropOrElapsedInterval()
     {
         using var state = new State(":memory:");
@@ -279,6 +373,23 @@ public sealed class FlightWatchTests
             Assert.Contains("UNVERIFIED CACHED LEADS", email.Messages[0]);
             Assert.Contains(missingKey ? "key missing" : "request cap reached", email.Messages[0]);
         }
+    }
+
+    [Fact]
+    public async Task DevelopmentModeAllowsRetriesAndFollowUpsBeyondLocalLimit()
+    {
+        using var state = new State(":memory:");
+        Assert.True(state.ReserveSearch(DateOnly.FromDateTime(Now.DateTime), 1, 200));
+        var config = Config(daily: 1, developmentMode: true);
+        var handler = new FixtureHandler(searchErrors: 1);
+        using var http = new HttpClient(handler);
+        var email = new FakeEmail();
+        var worker = new Worker(config, state,
+            new Providers(http, config, state, new RequestLog(TextWriter.Null), NoFailureLog), email);
+        Assert.Equal(0, await worker.RunAsync(Credentials, Now));
+        Assert.Equal(4, handler.SearchRequests);
+        Assert.Contains("CHECKED ROUND-TRIP OFFER", email.Messages[0]);
+        Assert.False(state.ReserveSearch(DateOnly.FromDateTime(Now.DateTime), 5, 200));
     }
 
     [Fact]
@@ -488,17 +599,19 @@ public sealed class FlightWatchTests
     public async Task CreatesSeparateTimestampedRequestAndRedactedFailureLogs()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"flightwatch-logs-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(directory);
+        string logDirectory = Path.Combine(directory, "logs");
+        Directory.CreateDirectory(logDirectory);
         try
         {
             using var state = new State(":memory:");
             var handler = new FixtureHandler(searchErrors: 1);
             using var http = new HttpClient(handler);
             var worker = new Worker(Config(), state,
-                new Providers(http, Config(), state, RequestLog.InDirectory(directory),
-                    SerpApiFailureLog.InDirectory(directory)), new FakeEmail());
+                new Providers(http, Config(), state, RequestLog.InDirectory(logDirectory),
+                    SerpApiFailureLog.InDirectory(logDirectory)), new FakeEmail());
             Assert.Equal(0, await worker.RunAsync(Credentials, Now));
-            var requests = Directory.GetFiles(directory, "flightwatch_request_*.log");
+            Assert.Empty(Directory.GetFiles(directory));
+            var requests = Directory.GetFiles(logDirectory, "flightwatch_request_*.log");
             Assert.Equal(handler.DiscoveryRequests + handler.SearchRequests, requests.Length);
             Assert.All(requests, path => Assert.Matches(@"^flightwatch_request_\d{8}_\d{6}_\d{7}\.log$", Path.GetFileName(path)));
             Assert.All(requests, path =>
@@ -507,7 +620,7 @@ public sealed class FlightWatchTests
                 Assert.DoesNotContain("test-key", request);
                 Assert.DoesNotContain("depart-token", request);
             });
-            string failure = Assert.Single(Directory.GetFiles(directory, "serpapi_failure_*.log"));
+            string failure = Assert.Single(Directory.GetFiles(logDirectory, "serpapi_failure_*.log"));
             Assert.Matches(@"^serpapi_failure_\d{8}_\d{6}_\d{7}\.log$", Path.GetFileName(failure));
             string text = File.ReadAllText(failure);
             Assert.Contains("fixture error", text);
@@ -524,7 +637,8 @@ public sealed class FlightWatchTests
         }
         finally
         {
-            foreach (string file in Directory.GetFiles(directory)) File.Delete(file);
+            foreach (string file in Directory.GetFiles(logDirectory)) File.Delete(file);
+            Directory.Delete(logDirectory);
             Directory.Delete(directory);
         }
     }

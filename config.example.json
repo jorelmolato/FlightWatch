@@ -17,6 +17,7 @@
   "max_stops": 1,
   "daily_search_limit": 7,
   "monthly_search_limit": 200,
+  "development_mode": false,
   "price_drop_php": 500,
   "resend_after_days": 7,
   "database": "flightwatch.sqlite3",
