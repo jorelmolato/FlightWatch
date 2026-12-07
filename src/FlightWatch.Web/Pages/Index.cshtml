@@ -16,6 +16,8 @@
         .ThenBy(c => c.Departure).ThenBy(c => c.Price).ToList();
     string LegCountry(OneWayLeg leg) => Country(leg.Lead.Origin == Model.Origin.ToUpperInvariant()
         ? leg.Lead.Destination : leg.Lead.Origin);
+    string SegmentDetails(IEnumerable<FlightWatch.Segment> segments) => string.Join("; ", segments.Select(segment =>
+        $"{segment.FlightNumber}: {segment.DepartureAirport} {segment.DepartureTime} to {segment.ArrivalAirport} {segment.ArrivalTime}"));
     var oneWayLegs = Model.Results?.OneWayLegs?
         .OrderBy(LegCountry, StringComparer.OrdinalIgnoreCase)
         .ThenBy(leg => leg.Lead.Date).ThenBy(leg => leg.Price).ToList();
@@ -25,6 +27,13 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#164ec7">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="FlightWatch">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" type="image/svg+xml" href="/icon.svg">
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+    <link rel="apple-touch-icon" href="/icon-180.png">
     <title>FlightWatch | Find your next flight</title>
     <script src="/site.js" defer></script>
     <style>
@@ -35,6 +44,7 @@
         header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 38px; }
         .brand { display: flex; gap: 11px; align-items: center; font-weight: 750; font-size: 19px; letter-spacing: -.5px; }
         .brand-icon { display: grid; place-items: center; width: 38px; height: 38px; background: #164ec7; color: white; border-radius: 12px; }
+        .brand-icon img { width: 100%; height: 100%; border-radius: inherit; }
         .tag { color: #55708d; font-size: 12px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; }
         .hero { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 24px; margin-bottom: 28px; }
         .eyebrow { color: #315dc2; font-size: 12px; font-weight: 750; letter-spacing: .11em; text-transform: uppercase; }
@@ -85,6 +95,17 @@
         .card-foot { margin-top: 15px; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
         .card-foot a { color: #164ec7; font-size: 13px; font-weight: 700; text-decoration: none; }
         .card-foot a:hover { text-decoration: underline; }
+        .compare-panel { margin-bottom: 24px; padding: 20px; background: white; border: 1px solid #e4e9f1; border-radius: 16px; }
+        .compare-panel h2 { margin: 0; font-size: 19px; }
+        .compare-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+        .compare-item { padding: 16px; background: #f5f7fb; border: 1px solid #e4e9f1; border-radius: 12px; overflow-wrap: anywhere; }
+        .compare-item h3 { margin: 0 0 6px; font-size: 16px; }
+        .compare-item p { margin: 6px 0; }
+        .compare-item a { color: #164ec7; font-size: 13px; font-weight: 700; }
+        .compare-action { padding: 9px 13px; border: 1px solid #b9c9e6; border-radius: 8px; background: #eef4ff; color: #164ec7; font-size: 12px; box-shadow: none; }
+        .compare-action:hover { background: #dce9ff; }
+        .compare-action:disabled { cursor: default; background: #edf0f5; color: #68778c; }
+        .compare-error { color: #9c3434; }
         .footnote { margin-top: 20px; font-size: 12px; color: #8592a4; line-height: 1.6; }
         @@media (max-width: 760px) {
             .shell { padding: 20px 18px 44px; }
@@ -103,7 +124,7 @@
     <header>
         <div class="brand">
             <span class="brand-icon" aria-hidden="true">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 9.5 14.5M22 2l-7.5 20-5-7.5L2 9.5 22 2Z" /></svg>
+                <img src="/icon.svg" width="38" height="38" alt="">
             </span>
             FlightWatch<span style="color:#8190a4;font-weight:500">.web</span>
         </div>
@@ -141,6 +162,14 @@
         </aside>
 
         <main>
+            <section id="compare-panel" class="compare-panel" aria-labelledby="compare-heading" hidden>
+                <h2 id="compare-heading">Compare flights <span id="compare-count" aria-live="polite">(0)</span></h2>
+                <p class="muted">Saved in this browser only. Prices are snapshots and do not update automatically; saving does not book a flight.</p>
+                <p id="compare-error" class="compare-error" role="alert" hidden></p>
+                <p id="compare-empty" class="muted">Save flights from your results to compare them here.</p>
+                <div id="compare-list" class="compare-list"></div>
+            </section>
+            <noscript><div class="notice">Enable JavaScript to save flights for comparison.</div></noscript>
             <div class="results-head"><h2>Flight listings</h2><span class="muted">@(Model.SeparateOneWay ? "Grouped by direction and country, then departure" : "Sorted by country, then departure")</span></div>
             @if (Model.Config.DevelopmentMode)
             {
@@ -172,7 +201,7 @@
                 <div class="empty">
                     <div class="empty-icon" aria-hidden="true">&#9992;</div>
                     <h3>Ready when you are</h3>
-                    <p class="muted">Search on demand to see checked offers. Results are not saved and no emails are sent.</p>
+                    <p class="muted">Search on demand for flights. Results are not saved unless you add them to your comparison list; no emails are sent.</p>
                     <p class="muted">A search may take several minutes.</p>
                 </div>
             }
@@ -211,10 +240,19 @@
                                     {
                                         <div class="segment"><strong>@segment.FlightNumber</strong><br>@segment.DepartureAirport @segment.DepartureTime &rarr; @segment.ArrivalAirport @segment.ArrivalTime</div>
                                     }
-                                    @if (leg.Lead.Link.Length > 0)
-                                    {
-                                        <div class="card-foot"><a href="@leg.Lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a></div>
-                                    }
+                                    <div class="card-foot">
+                                        <button type="button" class="compare-action" data-save-flight hidden
+                                            data-kind="@(outbound ? "One-way outbound" : "One-way inbound")"
+                                            data-route="@leg.Lead.Origin to @leg.Lead.Destination"
+                                            data-dates="Depart @leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)"
+                                            data-details="@SegmentDetails(leg.Segments)"
+                                            data-status="@(Model.UseSerpApi ? "Checked one-way search price" : "Unverified cached lead")"
+                                            data-price="@leg.Price.ToString(CultureInfo.InvariantCulture)" data-link="@leg.Lead.Link">Save to compare</button>
+                                        @if (leg.Lead.Link.Length > 0)
+                                        {
+                                            <a href="@leg.Lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a>
+                                        }
+                                    </div>
                                 </article>
                             }
                         }
@@ -240,10 +278,17 @@
                                 <div class="price">PHP @lead.Price.ToString("#,##0.##", CultureInfo.InvariantCulture)<small>cached &middot; round trip</small></div>
                             </div>
                             <span class="badge unverified">Unverified cached lead</span>
-                            @if (lead.Link.Length > 0)
-                            {
-                                <div class="card-foot"><a href="@lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a></div>
-                            }
+                            <div class="card-foot">
+                                <button type="button" class="compare-action" data-save-flight hidden
+                                    data-kind="Round trip" data-route="@Model.Origin.ToUpperInvariant() to @lead.Destination"
+                                    data-dates="Depart @lead.Departure.ToString("dd MMM yyyy", CultureInfo.InvariantCulture); return @lead.Returning.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)"
+                                    data-details="" data-status="Unverified cached lead"
+                                    data-price="@lead.Price.ToString(CultureInfo.InvariantCulture)" data-link="@lead.Link">Save to compare</button>
+                                @if (lead.Link.Length > 0)
+                                {
+                                    <a href="@lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a>
+                                }
+                            </div>
                         </article>
                     }
                 }
@@ -286,6 +331,12 @@
                             </div>
                             <div class="card-foot">
                                 <span class="muted">Checked @offer.Observed.ToString("dd MMM yyyy HH:mm zzz", CultureInfo.InvariantCulture)</span>
+                                <button type="button" class="compare-action" data-save-flight hidden
+                                    data-kind="Round trip" data-route="@Model.Origin.ToUpperInvariant() to @offer.Candidate.Destination"
+                                    data-dates="Depart @offer.Candidate.Departure.ToString("dd MMM yyyy", CultureInfo.InvariantCulture); return @offer.Candidate.Returning.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)"
+                                    data-details="@SegmentDetails(offer.Outbound.Concat(offer.Inbound))"
+                                    data-status="Checked against your filters"
+                                    data-price="@offer.Price.ToString(CultureInfo.InvariantCulture)" data-link="@offer.Candidate.Link">Save to compare</button>
                                 @if (offer.Candidate.Link.Length > 0)
                                 {
                                     <a href="@offer.Candidate.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a>

@@ -14,6 +14,8 @@ Open `FlightWatch.sln` in Visual Studio to edit the worker and tests together.
 
 Choose **One-way legs** to find individual outbound and return-direction flights departing within the selected date window, each strictly below the adjustable per-leg PHP budget (default PHP 5,000). Results are grouped into outbound and inbound containers. No matching opposite leg or stay-length range is required. The round-trip budget does not apply. Verification uses one-way search prices, not booking quotes, and makes at most 20 SerpApi requests per search including retries, even in development mode. With verification off, cached leads may be stale and their cabin and stops are not confirmed. Each leg is independent, not a protected round trip.
 
+Select **Save to compare** on round trips or one-way legs to keep their prices and details side by side, and remove them when finished. The list is stored only in your browser, survives searches and restarts, and does not sync across browsers or devices. Saved prices are snapshots, not live updates or bookings; clearing browser site data removes them.
+
 Run it from the solution directory:
 
 ```powershell
@@ -22,7 +24,9 @@ dotnet run --project src\FlightWatch.Web\FlightWatch.Web.csproj
 
 Open `http://127.0.0.1:5088` and select **Search flights**. In Visual Studio, set `FlightWatch.Web` as the startup project. To use a different config, append `-- --config <path>` to the command. Searches can take several minutes and can use multiple SerpApi requests.
 
-The website sends no email and writes no flight data, request logs, quota database or alert history. Its quota counters exist only in memory and reset on restart; they are **not shared** with the worker, Postman or other website instances. Do not rely on them as an account-wide spending limit. `development_mode: true` bypasses even those in-memory limits, and provider limits and charges still apply. Locally, the site listens on the local machine only and has no user authentication, so other local users can access it.
+On a supported browser, install the HTTPS website using the browser's install or add-to-home-screen option. The app icon also works as a browser tab icon. Searching requires an internet connection; installed-app storage may be separate from the browser's saved comparisons.
+
+The website sends no email and writes no flight data, request logs, quota database or alert history on the server. Saved comparisons are stored in the browser. Its quota counters exist only in memory and reset on restart; they are **not shared** with the worker, Postman or other website instances. Do not rely on them as an account-wide spending limit. `development_mode: true` bypasses even those in-memory limits, and provider limits and charges still apply. Locally, the site listens on the local machine only and has no user authentication, so other local users can access it.
 
 ## Deploy the website to Azure
 

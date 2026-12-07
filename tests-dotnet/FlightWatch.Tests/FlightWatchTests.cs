@@ -498,6 +498,10 @@ public sealed class FlightWatchTests
         Assert.True(reached);
         Assert.Equal("no-store", azure.Response.Headers.CacheControl.ToString());
         Assert.Equal("nosniff", azure.Response.Headers.XContentTypeOptions.ToString());
+        var csp = azure.Response.Headers.ContentSecurityPolicy.ToString();
+        Assert.Contains("default-src 'none'", csp);
+        Assert.Contains("img-src 'self'", csp);
+        Assert.Contains("manifest-src 'self'", csp);
 
         foreach (var context in new[]
         {
@@ -707,6 +711,7 @@ public sealed class FlightWatchTests
             EnvironmentName = "Development"
         });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.WebHost.UseStaticWebAssets();
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
         builder.Services.AddRazorPages();
         builder.Services.AddSingleton(Config());
@@ -720,11 +725,47 @@ public sealed class FlightWatchTests
             services.GetRequiredService<State>(), services.GetRequiredService<Func<Configuration, Providers>>(),
             "test-token", "test-key", services.GetRequiredService<OneWaySearch>()));
         await using var app = builder.Build();
+        app.UseStaticFiles();
         app.MapRazorPages();
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
         using var browser = new HttpClient(new HttpClientHandler { UseCookies = true }) { BaseAddress = new Uri(address) };
         var initial = await browser.GetStringAsync("");
+        Assert.Contains("rel=\"manifest\" href=\"/manifest.webmanifest\"", initial);
+        Assert.Contains("rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"", initial);
+        Assert.Contains("rel=\"apple-touch-icon\" href=\"/icon-180.png\"", initial);
+        Assert.Contains("name=\"theme-color\" content=\"#164ec7\"", initial);
+
+        using var manifestResponse = await browser.GetAsync("manifest.webmanifest");
+        manifestResponse.EnsureSuccessStatusCode();
+        Assert.Equal("application/manifest+json", manifestResponse.Content.Headers.ContentType?.MediaType);
+        using var manifest = JsonDocument.Parse(await manifestResponse.Content.ReadAsStringAsync());
+        var root = manifest.RootElement;
+        Assert.Equal("/", root.GetProperty("start_url").GetString());
+        Assert.Equal("/", root.GetProperty("scope").GetString());
+        Assert.Equal("standalone", root.GetProperty("display").GetString());
+        var icons = root.GetProperty("icons").EnumerateArray().ToArray();
+        Assert.Equal(2, icons.Length);
+        foreach (int size in new[] { 192, 512 })
+        {
+            var icon = Assert.Single(icons, item => item.GetProperty("sizes").GetString() == $"{size}x{size}");
+            Assert.Equal("image/png", icon.GetProperty("type").GetString());
+            Assert.Contains("maskable", icon.GetProperty("purpose").GetString());
+            using var response = await browser.GetAsync(icon.GetProperty("src").GetString());
+            response.EnsureSuccessStatusCode();
+            Assert.Equal("image/png", response.Content.Headers.ContentType?.MediaType);
+            var png = await response.Content.ReadAsByteArrayAsync();
+            Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, png[..8]);
+            Assert.Equal(size, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16, 4)));
+            Assert.Equal(size, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20, 4)));
+        }
+        using var appleIcon = await browser.GetAsync("icon-180.png");
+        appleIcon.EnsureSuccessStatusCode();
+        Assert.Equal("image/png", appleIcon.Content.Headers.ContentType?.MediaType);
+        using var favicon = await browser.GetAsync("icon.svg");
+        favicon.EnsureSuccessStatusCode();
+        Assert.Equal("image/svg+xml", favicon.Content.Headers.ContentType?.MediaType);
+
         var token = Regex.Match(initial, "name=\"__RequestVerificationToken\" type=\"hidden\" value=\"([^\"]+)\"").Groups[1].Value;
         Assert.NotEmpty(token);
         static string DirectionSection(string html, string direction)
@@ -751,6 +792,12 @@ public sealed class FlightWatchTests
             Assert.DoesNotContain("PHP 8,500", html);
             Assert.Contains(verify ? "Checked one-way search price" : "Unverified cached lead", html);
             Assert.Contains("per person &middot; one way", html);
+            Assert.Contains("data-kind=\"One-way outbound\"", html);
+            Assert.Contains("data-kind=\"One-way inbound\"", html);
+            Assert.Contains("data-route=\"MNL to NRT\"", html);
+            Assert.Contains("data-route=\"NRT to MNL\"", html);
+            Assert.Contains("data-price=\"4200\"", html);
+            Assert.Contains(verify ? "data-status=\"Checked one-way search price\"" : "data-status=\"Unverified cached lead\"", html);
             var outbound = DirectionSection(html, "outbound");
             var inbound = DirectionSection(html, "inbound");
             Assert.Contains("MNL &rarr; NRT", outbound);
@@ -770,6 +817,24 @@ public sealed class FlightWatchTests
             response.EnsureSuccessStatusCode();
             var html = await response.Content.ReadAsStringAsync();
             Assert.Contains($"No matching {missingDirection} flights found.", DirectionSection(html, missingDirection));
+        }
+        foreach (bool verify in new[] { false, true })
+        {
+            var form = new Dictionary<string, string>
+            {
+                ["__RequestVerificationToken"] = token, ["Origin"] = "MNL", ["MaximumPhp"] = "15000",
+                ["From"] = departure.ToString("yyyy-MM-dd"), ["To"] = departure.ToString("yyyy-MM-dd"),
+                ["SeparateOneWay"] = "false"
+            };
+            if (verify) form["UseSerpApi"] = "true";
+            using var response = await browser.PostAsync("", new FormUrlEncodedContent(form));
+            response.EnsureSuccessStatusCode();
+            var html = await response.Content.ReadAsStringAsync();
+            Assert.Contains("data-kind=\"Round trip\"", html);
+            Assert.Contains("data-route=\"MNL to NRT\"", html);
+            Assert.Contains(verify ? "data-price=\"8400\"" : "data-price=\"4200\"", html);
+            Assert.Contains(verify ? "data-status=\"Checked against your filters\"" : "data-status=\"Unverified cached lead\"", html);
+            if (verify) Assert.Contains("AB 1", html);
         }
         int requests = handler.Requests.Count;
         using var invalid = await browser.PostAsync("", new FormUrlEncodedContent(new Dictionary<string, string>
@@ -1259,7 +1324,9 @@ public sealed class FlightWatchTests
                             ["origin_airport"] = outbound ? "MNL" : "NRT",
                             ["destination_airport"] = outbound ? "NRT" : "MNL",
                             ["departure_at"] = $"{date:yyyy-MM-dd}T10:00:00+08:00",
-                            ["return_at"] = null, ["price"] = outbound ? OutboundPrice : ReturnPrice,
+                            ["return_at"] = uri.Query.Contains("one_way=false", StringComparison.Ordinal)
+                                ? $"{date.AddDays(4):yyyy-MM-dd}T08:00:00+09:00" : null,
+                            ["price"] = outbound ? OutboundPrice : ReturnPrice,
                             ["currency"] = "PHP", ["transfers"] = 0, ["link"] = "/search/example"
                         });
                     }
@@ -1271,6 +1338,32 @@ public sealed class FlightWatchTests
                 SearchRequests++;
                 if (FailVerification)
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest));
+                if (uri.Query.Contains("type=1", StringComparison.Ordinal))
+                {
+                    var outFlight = Outbound();
+                    var backFlight = Inbound();
+                    outFlight["flights"]![0]!["departure_airport"]!["time"] = $"{OutboundDate:yyyy-MM-dd} 23:00";
+                    outFlight["flights"]![0]!["arrival_airport"]!["time"] = $"{OutboundDate.AddDays(1):yyyy-MM-dd} 04:00";
+                    backFlight["flights"]![0]!["departure_airport"]!["time"] = $"{ReturnDate:yyyy-MM-dd} 08:00";
+                    backFlight["flights"]![0]!["arrival_airport"]!["time"] = $"{ReturnDate:yyyy-MM-dd} 12:00";
+                    if (uri.Query.Contains("booking_token=", StringComparison.Ordinal))
+                        response = new JsonObject
+                        {
+                            ["selected_flights"] = new JsonArray(outFlight, backFlight),
+                            ["booking_options"] = new JsonArray(new JsonObject
+                                { ["together"] = new JsonObject { ["price"] = 8400 } })
+                        };
+                    else
+                        response = new JsonObject
+                        {
+                            ["best_flights"] = new JsonArray(uri.Query.Contains("departure_token=", StringComparison.Ordinal)
+                                ? backFlight : outFlight)
+                        };
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(response.ToJsonString(), Encoding.UTF8, "application/json")
+                    });
+                }
                 bool outbound = uri.Query.Contains("departure_id=MNL", StringComparison.Ordinal);
                 var flight = outbound ? Outbound() : Inbound();
                 flight["type"] = "One way";
