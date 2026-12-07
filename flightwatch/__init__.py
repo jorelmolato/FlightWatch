@@ -1,0 +1,1 @@
+"""Local flight deal notifications."""
