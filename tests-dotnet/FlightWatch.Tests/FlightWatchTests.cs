@@ -4,7 +4,16 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using FlightWatch;
+using FlightWatch.Web;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using System.Text.RegularExpressions;
 
 namespace FlightWatch.Tests;
 
@@ -15,9 +24,10 @@ public sealed class FlightWatchTests
         "from@example.test", "to@example.test");
     private static readonly SerpApiFailureLog NoFailureLog = new((_, _) => { });
 
-    private static Configuration Config(int daily = 7, bool directCredentials = false, bool developmentMode = false) => new()
+    private static Configuration Config(int daily = 7, bool directCredentials = false, bool developmentMode = false,
+        string[]? destinations = null) => new()
     {
-        Origin = "MNL", Destinations = ["NRT"], PriorityDestinations = ["NRT"],
+        Origin = "MNL", Destinations = destinations ?? ["NRT"], PriorityDestinations = ["NRT"],
         MaximumPhp = 15000, MonthsAhead = 6, MinimumStayDays = 3, MaximumStayDays = 14,
         MaxStops = 1, DailySearchLimit = daily, MonthlySearchLimit = 200, DevelopmentMode = developmentMode, PriceDropPhp = 500,
         ResendAfterDays = 7, Database = ":memory:", SmtpHost = "smtp.example.test", SmtpPort = 587,
@@ -52,6 +62,20 @@ public sealed class FlightWatchTests
 
     private static Candidate Candidate() =>
         Flights.ParseCandidate(Cached(), Config(), DateOnly.FromDateTime(Now.DateTime), Now)!;
+
+    [Theory]
+    [InlineData("2028-02-28", "2028-02-29", "1 day")]
+    [InlineData("2028-02-28", "2028-03-01", "2 days")]
+    [InlineData("2027-12-30", "2028-01-03", "4 days")]
+    public void WebDisplaysCalendarDaysFromDepartureToReturn(string departure, string returning, string expected)
+    {
+        var candidate = Candidate() with
+        {
+            Departure = DateOnly.Parse(departure),
+            Returning = DateOnly.Parse(returning)
+        };
+        Assert.Equal(expected, FlightWatch.Web.Pages.IndexModel.TripLength(candidate));
+    }
 
     [Fact]
     public void MissingOrInvalidEnvironmentVariableDoesNotExposeConfiguredValue()
@@ -277,6 +301,404 @@ public sealed class FlightWatchTests
             Assert.True(Configuration.Load(path).DevelopmentMode);
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void SearchOnlyConfigDoesNotRequireEmailOrDatabase()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"flightwatch-web-{Guid.NewGuid():N}.json");
+        try
+        {
+            var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+            var json = JsonSerializer.SerializeToNode(Config(directCredentials: true), options)!.AsObject();
+            foreach (string field in new[] { "database", "smtp_host", "smtp_port", "smtp_security",
+                         "smtp_username", "smtp_password", "email_from", "email_to",
+                         "price_drop_php", "resend_after_days" })
+                json.Remove(field);
+            File.WriteAllText(path, json.ToJsonString());
+            var config = Configuration.Load(path, searchOnly: true);
+            Assert.Equal(("test-token", "test-key"), Secrets.ForSearch(config));
+            Assert.Throws<InvalidDataException>(() => Configuration.Load(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task WebSearchShowsVerifiedOffersOnRepeatedSearchesWithoutAlertDeduplication()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler();
+        using var http = new HttpClient(handler);
+        var config = Config();
+        var search = new FlightSearchService(config, state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog), "test-token", "test-key");
+        var first = await search.SearchAsync(search.Defaults(DateOnly.FromDateTime(Now.DateTime)), Now);
+        var second = await search.SearchAsync(search.Defaults(DateOnly.FromDateTime(Now.DateTime)), Now);
+        Assert.Single(first.Offers);
+        Assert.Single(second.Offers);
+        Assert.Equal(first.Offers[0].Key, second.Offers[0].Key);
+        Assert.Empty(first.Warnings);
+        Assert.Equal(0, first.UnverifiedCount);
+        Assert.Equal(6, handler.SearchRequests);
+    }
+
+    [Fact]
+    public async Task WebSearchDoesNotDisplayUnverifiedOrOverBudgetFlights()
+    {
+        foreach (bool missingKey in new[] { true, false })
+        {
+            using var state = new State(":memory:");
+            var handler = new FixtureHandler(bookingPrice: 16000);
+            using var http = new HttpClient(handler);
+            var config = Config();
+            var search = new FlightSearchService(config, state,
+                c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog),
+                "test-token", missingKey ? null : "test-key");
+            var result = await search.SearchAsync(search.Defaults(DateOnly.FromDateTime(Now.DateTime)), Now);
+            Assert.Empty(result.Offers);
+            Assert.Equal(1, result.UnverifiedCount);
+            if (missingKey)
+            {
+                Assert.Contains(result.Warnings, warning => warning.Contains("key missing"));
+                Assert.Equal(0, handler.SearchRequests);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task WebSearchReportsQuotaExhaustionWithoutDisplayingCachedLeads()
+    {
+        using var state = new State(":memory:");
+        using var http = new HttpClient(new FixtureHandler());
+        var config = Config(daily: 1);
+        var search = new FlightSearchService(config, state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog), "test-token", "test-key");
+        var result = await search.SearchAsync(search.Defaults(DateOnly.FromDateTime(Now.DateTime)), Now);
+        Assert.Empty(result.Offers);
+        Assert.Equal(1, result.UnverifiedCount);
+        Assert.Contains(result.Warnings, warning => warning.Contains("request cap reached"));
+    }
+
+    [Fact]
+    public async Task WebSearchRejectsConcurrentSearches()
+    {
+        using var state = new State(":memory:");
+        var handler = new BlockingDiscoveryHandler();
+        using var http = new HttpClient(handler);
+        var config = Config();
+        var search = new FlightSearchService(config, state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog), "test-token", null);
+        var options = search.Defaults(DateOnly.FromDateTime(Now.DateTime));
+        var first = search.SearchAsync(options, Now);
+        try
+        {
+            await handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAsync<SearchInProgressException>(() => search.SearchAsync(options, Now));
+        }
+        finally
+        {
+            handler.Release.TrySetResult();
+        }
+        Assert.Empty((await first).Offers);
+    }
+
+    [Fact]
+    public async Task WebCustomSearchUsesOriginBudgetAndInclusiveDatesForDiscoveryAndVerification()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler { Origin = "CEB" };
+        using var http = new HttpClient(handler);
+        var config = Config();
+        var search = new FlightSearchService(config, state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog), "test-token", "test-key");
+        var options = new SearchOptions("CEB", 14500, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 5), true);
+
+        var result = await search.SearchAsync(options, Now);
+        Assert.Single(result.Offers);
+        Assert.All(handler.Requests.Where(uri => uri.Host == "api.travelpayouts.com"),
+            uri => Assert.Contains("origin=CEB", uri.Query));
+        Assert.Contains(handler.Requests, uri => uri.Host == "serpapi.com" && uri.Query.Contains("departure_id=CEB"));
+        Assert.Equal("MNL", config.Origin);
+        Assert.Equal(15000, config.MaximumPhp);
+
+        Assert.Empty((await search.SearchAsync(options with { MaximumPhp = 14499 }, Now)).Offers);
+        int requests = handler.SearchRequests;
+        var outside = await search.SearchAsync(options with { From = new DateOnly(2027, 1, 6), To = new DateOnly(2027, 1, 6) }, Now);
+        Assert.Empty(outside.Offers);
+        Assert.Equal(requests, handler.SearchRequests);
+        Assert.Empty((await search.SearchAsync(options with { MaximumPhp = 13999 }, Now)).Offers);
+    }
+
+    [Fact]
+    public async Task WebSearchWithoutSerpApiShowsOnlyFilteredUnverifiedCachedLeads()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler();
+        using var http = new HttpClient(handler);
+        var config = Config();
+        var search = new FlightSearchService(config, state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog), "test-token", "test-key");
+        var options = new SearchOptions("MNL", 14000, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 5), false);
+        var result = await search.SearchAsync(options, Now);
+        Assert.Single(result.CachedLeads);
+        Assert.Empty(result.Offers);
+        Assert.Equal(0, handler.SearchRequests);
+        Assert.Empty((await search.SearchAsync(options with { MaximumPhp = 13999 }, Now)).CachedLeads);
+        Assert.Empty((await search.SearchAsync(options with { From = new DateOnly(2027, 1, 6), To = new DateOnly(2027, 1, 6) }, Now)).CachedLeads);
+        Assert.Equal(0, handler.SearchRequests);
+    }
+
+    [Fact]
+    public async Task WebSearchRejectsInvalidFiltersBeforeCallingProviders()
+    {
+        using var state = new State(":memory:");
+        var handler = new FixtureHandler();
+        using var http = new HttpClient(handler);
+        var search = new FlightSearchService(Config(), state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog), "test-token", "test-key");
+        var options = new SearchOptions("MNL", 15000, new DateOnly(2026, 12, 7), new DateOnly(2027, 1, 5), true);
+        foreach (var invalid in new[] {
+            options with { Origin = "M1L" }, options with { MaximumPhp = 0 },
+            options with { From = new DateOnly(2026, 12, 6) },
+            options with { To = new DateOnly(2026, 12, 6) },
+            options with { To = new DateOnly(2028, 12, 8) } })
+            await Assert.ThrowsAsync<ArgumentException>(() => search.SearchAsync(invalid, Now));
+        Assert.Empty(handler.Requests);
+    }
+
+    private sealed class FakeSecretClient(Dictionary<string, string> secrets) : Azure.Security.KeyVault.Secrets.SecretClient
+    {
+        public override Task<Azure.Response<Azure.Security.KeyVault.Secrets.KeyVaultSecret>> GetSecretAsync(
+            string name, string? version, Azure.Security.KeyVault.Secrets.SecretContentType? outContentType,
+            CancellationToken cancellationToken = default) => GetSecretAsync(name, version, cancellationToken);
+
+        public override Task<Azure.Response<Azure.Security.KeyVault.Secrets.KeyVaultSecret>> GetSecretAsync(
+            string name, string? version = null, CancellationToken cancellationToken = default) =>
+            secrets.TryGetValue(name, out var value)
+                ? Task.FromResult(Azure.Response.FromValue(
+                    new Azure.Security.KeyVault.Secrets.KeyVaultSecret(name, value), null!))
+                : throw new Azure.RequestFailedException(404, "missing");
+    }
+
+    [Fact]
+    public async Task AzureCredentialsComeFromKeyVaultAndTheSearchKeyIsOptional()
+    {
+        var both = await AzureHosting.LoadCredentialsAsync(new FakeSecretClient(new()
+            { ["travelpayouts-token"] = "t", ["serpapi-key"] = "s" }));
+        Assert.Equal(("t", "s"), both);
+        var tokenOnly = await AzureHosting.LoadCredentialsAsync(new FakeSecretClient(new() { ["travelpayouts-token"] = "t" }));
+        Assert.Null(tokenOnly.SearchKey);
+        await Assert.ThrowsAsync<InvalidDataException>(() => AzureHosting.LoadCredentialsAsync(new FakeSecretClient(new())));
+        Assert.Null(AzureHosting.KeyVaultUri(" "));
+        Assert.Throws<InvalidDataException>(() => AzureHosting.KeyVaultUri("http://vault.example.test"));
+        Assert.Equal("vault.vault.azure.net", AzureHosting.KeyVaultUri("https://vault.vault.azure.net/")!.Host);
+    }
+
+    [Fact]
+    public async Task WebCountryFilterRestrictsDestinationsInBothModesAndRejectsUnknownCountries()
+    {
+        using var state = new State(":memory:");
+        var handler = new OneWayFixtureHandler();
+        using var http = new HttpClient(handler);
+        var config = Config(destinations: ["NRT", "TPE"]);
+        var oneWay = new OneWaySearch(http, config, state, NullLogger<OneWaySearch>.Instance);
+        var search = new FlightSearchService(config, state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog),
+            "test-token", "test-key", oneWay);
+        var options = new SearchOptions("MNL", 15000, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 9),
+            false, true, 5000, "Taiwan");
+        await search.SearchAsync(options, Now);
+        Assert.NotEmpty(handler.Requests);
+        Assert.All(handler.Requests, uri => Assert.DoesNotContain("NRT", uri.Query));
+        handler.Requests.Clear();
+        await search.SearchAsync(options with { SeparateOneWay = false }, Now);
+        Assert.NotEmpty(handler.Requests);
+        Assert.All(handler.Requests, uri => Assert.DoesNotContain("NRT", uri.Query));
+        handler.Requests.Clear();
+        await Assert.ThrowsAsync<ArgumentException>(() => search.SearchAsync(options with { Country = "Narnia" }, Now));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task WebOneWayLegsAreIndependentAndBothDirectionsUseTheDateWindow()
+    {
+        using var state = new State(":memory:");
+        var handler = new OneWayFixtureHandler { OutboundPrice = 4999, ReturnPrice = 4500 };
+        using var http = new HttpClient(handler);
+        var config = Config();
+        var oneWay = new OneWaySearch(http, config, state, NullLogger<OneWaySearch>.Instance);
+        var search = new FlightSearchService(config, state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog),
+            "test-token", "test-key", oneWay);
+        var options = new SearchOptions("MNL", 1, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 5),
+            false, true, 5000);
+        var result = await search.SearchAsync(options, Now);
+        var outbound = Assert.Single(result.OneWayLegs!);
+        Assert.Equal(4999, outbound.Price);
+        Assert.Equal("MNL", outbound.Lead.Origin);
+        var inbound = Assert.Single((await search.SearchAsync(options with {
+            From = new DateOnly(2027, 1, 9), To = new DateOnly(2027, 1, 9) }, Now)).OneWayLegs!);
+        Assert.Equal(4500, inbound.Price);
+        Assert.Equal("NRT", inbound.Lead.Origin);
+        Assert.Equal(2, (await search.SearchAsync(options with { To = new DateOnly(2027, 1, 9) }, Now)).OneWayLegs!.Count);
+        Assert.Equal(0, handler.SearchRequests);
+        Assert.All(handler.Requests, uri => Assert.Contains("one_way=true", uri.Query));
+        Assert.Empty((await search.SearchAsync(options with { PerLegMaximumPhp = 4999 }, Now)).OneWayLegs!);
+        Assert.Empty((await search.SearchAsync(options with { From = new DateOnly(2027, 1, 6), To = new DateOnly(2027, 1, 6) }, Now)).OneWayLegs!);
+    }
+
+    [Fact]
+    public async Task WebOneWayVerificationChecksEachLegWithoutRequiringAStayOrMatchingLeg()
+    {
+        using var state = new State(":memory:");
+        var handler = new OneWayFixtureHandler { OutboundPrice = 4200, ReturnPrice = 4300 };
+        using var http = new HttpClient(handler);
+        var config = Config(developmentMode: true);
+        var oneWay = new OneWaySearch(http, config, state, NullLogger<OneWaySearch>.Instance);
+        var options = new SearchOptions("MNL", 0, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 9),
+            true, true, 5000);
+        var result = await oneWay.SearchAsync(options, "test-token", "test-key", Now);
+        Assert.Equal(2, result.OneWayLegs!.Count);
+        Assert.Contains(result.OneWayLegs, leg => leg.Price == 4200 && leg.Lead.Origin == "MNL");
+        Assert.Contains(result.OneWayLegs, leg => leg.Price == 4300 && leg.Lead.Origin == "NRT");
+        Assert.Equal(2, handler.SearchRequests);
+        Assert.All(handler.Requests.Where(uri => uri.Host == "serpapi.com"), uri =>
+        {
+            Assert.Contains("type=2", uri.Query);
+            Assert.DoesNotContain("return_date=", uri.Query);
+        });
+
+        handler.VerifiedReturnPrice = 5000;
+        Assert.Single((await oneWay.SearchAsync(options, "test-token", "test-key", Now)).OneWayLegs!);
+        handler.VerifiedReturnPrice = 4300;
+        handler.OutboundArrival = "2027-01-08 04:00";
+        Assert.Equal(2, (await oneWay.SearchAsync(options, "test-token", "test-key", Now)).OneWayLegs!.Count);
+        handler.OutboundArrival = null;
+        handler.ReturnDestination = "CEB";
+        Assert.Single((await oneWay.SearchAsync(options, "test-token", "test-key", Now)).OneWayLegs!);
+        handler.ReturnDestination = "MNL";
+        handler.Cabin = "Business";
+        Assert.Empty((await oneWay.SearchAsync(options, "test-token", "test-key", Now)).OneWayLegs!);
+    }
+
+    [Fact]
+    public async Task WebSeparateTicketVerificationLimitsRequestsEvenInDevelopmentMode()
+    {
+        using var state = new State(":memory:");
+        var handler = new OneWayFixtureHandler { ManyDates = true };
+        using var http = new HttpClient(handler);
+        var oneWay = new OneWaySearch(http, Config(developmentMode: true), state, NullLogger<OneWaySearch>.Instance);
+        var options = new SearchOptions("MNL", 15000, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 20),
+            true, true, 5000);
+        var result = await oneWay.SearchAsync(options, "test-token", "test-key", Now);
+        Assert.Equal(20, handler.SearchRequests);
+        Assert.Contains(result.Warnings, warning => warning.Contains("20 SerpApi requests"));
+    }
+
+    [Fact]
+    public async Task WebSeparateTicketsSurfaceProviderFailuresAndRejectInvalidBudget()
+    {
+        using var state = new State(":memory:");
+        var handler = new OneWayFixtureHandler { FailVerification = true };
+        using var http = new HttpClient(handler);
+        var config = Config();
+        var oneWay = new OneWaySearch(http, config, state, NullLogger<OneWaySearch>.Instance);
+        var search = new FlightSearchService(config, state,
+            c => new Providers(http, c, state, new RequestLog(TextWriter.Null), NoFailureLog),
+            "test-token", "test-key", oneWay);
+        var options = new SearchOptions("MNL", 15000, new DateOnly(2027, 1, 5), new DateOnly(2027, 1, 5),
+            true, true, 5000);
+        var result = await search.SearchAsync(options, Now);
+        Assert.Empty(result.OneWayLegs!);
+        Assert.Contains(result.Warnings, warning => warning.Contains("HTTP 400"));
+        int requests = handler.Requests.Count;
+        await Assert.ThrowsAsync<ArgumentException>(() => search.SearchAsync(options with { PerLegMaximumPhp = 0 }, Now));
+        Assert.Equal(requests, handler.Requests.Count);
+        int verifications = handler.SearchRequests;
+        var noKey = await oneWay.SearchAsync(options, "test-token", null, Now);
+        Assert.Contains(noKey.Warnings, warning => warning.Contains("key missing"));
+        Assert.Empty(noKey.OneWayLegs!);
+        Assert.Equal(verifications, handler.SearchRequests);
+    }
+
+    [Fact]
+    public async Task WebOneWayLegsRenderEachFareInBothModesWithoutExternalRequests()
+    {
+        var departure = DateOnly.FromDateTime(DateTime.Now).AddDays(10);
+        var returning = departure.AddDays(4);
+        var handler = new OneWayFixtureHandler
+        {
+            OutboundPrice = 4200, ReturnPrice = 4300, OutboundDate = departure, ReturnDate = returning
+        };
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            ApplicationName = typeof(FlightWatch.Web.Pages.IndexModel).Assembly.GetName().Name,
+            EnvironmentName = "Development"
+        });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        builder.Services.AddRazorPages();
+        builder.Services.AddSingleton(Config());
+        builder.Services.AddSingleton(_ => new State(":memory:"));
+        builder.Services.AddSingleton(_ => new HttpClient(handler));
+        builder.Services.AddSingleton<OneWaySearch>();
+        builder.Services.AddSingleton<Func<Configuration, Providers>>(services => config =>
+            new Providers(services.GetRequiredService<HttpClient>(), config, services.GetRequiredService<State>(),
+                new RequestLog(TextWriter.Null), NoFailureLog));
+        builder.Services.AddSingleton(services => new FlightSearchService(services.GetRequiredService<Configuration>(),
+            services.GetRequiredService<State>(), services.GetRequiredService<Func<Configuration, Providers>>(),
+            "test-token", "test-key", services.GetRequiredService<OneWaySearch>()));
+        await using var app = builder.Build();
+        app.MapRazorPages();
+        await app.StartAsync();
+        var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+        using var browser = new HttpClient(new HttpClientHandler { UseCookies = true }) { BaseAddress = new Uri(address) };
+        var initial = await browser.GetStringAsync("");
+        var token = Regex.Match(initial, "name=\"__RequestVerificationToken\" type=\"hidden\" value=\"([^\"]+)\"").Groups[1].Value;
+        Assert.NotEmpty(token);
+        foreach (bool verify in new[] { false, true })
+        {
+            var form = new Dictionary<string, string>
+            {
+                ["__RequestVerificationToken"] = token, ["Origin"] = "MNL",
+                ["From"] = departure.ToString("yyyy-MM-dd"), ["To"] = returning.ToString("yyyy-MM-dd"),
+                ["SeparateOneWay"] = "true", ["PerLegMaximumPhp"] = "5000"
+            };
+            if (verify) form["UseSerpApi"] = "true";
+            using var response = await browser.PostAsync("", new FormUrlEncodedContent(form));
+            response.EnsureSuccessStatusCode();
+            var html = await response.Content.ReadAsStringAsync();
+            Assert.Contains("PHP 4,200", html);
+            Assert.Contains("PHP 4,300", html);
+            Assert.DoesNotContain("PHP 8,500", html);
+            Assert.Contains(verify ? "Checked one-way search price" : "Unverified cached lead", html);
+            Assert.Contains("per person &middot; one way", html);
+            Assert.Contains("MNL &rarr; NRT", html);
+            Assert.Contains("NRT &rarr; MNL", html);
+        }
+        Assert.Equal(2, handler.SearchRequests);
+        int requests = handler.Requests.Count;
+        using var invalid = await browser.PostAsync("", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = token, ["Origin"] = "MNL",
+            ["From"] = departure.ToString("yyyy-MM-dd"), ["To"] = returning.ToString("yyyy-MM-dd"),
+            ["SeparateOneWay"] = "true", ["PerLegMaximumPhp"] = "0", ["MaximumPhp"] = "not-a-number"
+        }));
+        var invalidHtml = await invalid.Content.ReadAsStringAsync();
+        Assert.Contains("The one-way budget must be greater than zero", invalidHtml);
+        Assert.DoesNotContain("not-a-number", invalidHtml);
+        Assert.Equal(requests, handler.Requests.Count);
+
+        using var roundTrip = await browser.PostAsync("", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = token, ["Origin"] = "MNL", ["MaximumPhp"] = "15000",
+            ["From"] = returning.ToString("yyyy-MM-dd"), ["To"] = departure.ToString("yyyy-MM-dd"),
+            ["SeparateOneWay"] = "false", ["PerLegMaximumPhp"] = "not-a-number"
+        }));
+        var roundTripHtml = await roundTrip.Content.ReadAsStringAsync();
+        Assert.Contains("Choose a departure window", roundTripHtml);
+        Assert.DoesNotContain("The one-way budget must be greater than zero", roundTripHtml);
+        Assert.Equal(requests, handler.Requests.Count);
     }
 
     [Fact]
@@ -692,6 +1114,94 @@ public sealed class FlightWatchTests
         public override void Write(string? value) => throw new IOException("Log unavailable");
     }
 
+    private sealed class BlockingDiscoveryHandler : HttpMessageHandler
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"success":true,"data":[]}""", Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private sealed class OneWayFixtureHandler : HttpMessageHandler
+    {
+        public int OutboundPrice { get; init; } = 4000;
+        public int ReturnPrice { get; init; } = 4000;
+        public int? VerifiedReturnPrice { get; set; }
+        public string? OutboundArrival { get; set; }
+        public string ReturnDestination { get; set; } = "MNL";
+        public string Cabin { get; set; } = "Economy";
+        public DateOnly OutboundDate { get; init; } = new(2027, 1, 5);
+        public DateOnly ReturnDate { get; init; } = new(2027, 1, 9);
+        public bool ManyDates { get; init; }
+        public bool FailVerification { get; init; }
+        public int SearchRequests { get; private set; }
+        public List<Uri> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            Requests.Add(uri);
+            JsonObject response;
+            if (uri.Host == "api.travelpayouts.com")
+            {
+                bool outbound = uri.Query.Contains("origin=MNL", StringComparison.Ordinal);
+                var data = new JsonArray();
+                var firstDate = outbound ? OutboundDate : ReturnDate;
+                if (uri.Query.Contains($"departure_at={firstDate:yyyy-MM}", StringComparison.Ordinal))
+                {
+                    for (int day = 0; day <= (ManyDates ? 20 : 0); day++)
+                    {
+                        var date = firstDate.AddDays(day);
+                        data.Add(new JsonObject
+                        {
+                            ["origin_airport"] = outbound ? "MNL" : "NRT",
+                            ["destination_airport"] = outbound ? "NRT" : "MNL",
+                            ["departure_at"] = $"{date:yyyy-MM-dd}T10:00:00+08:00",
+                            ["return_at"] = null, ["price"] = outbound ? OutboundPrice : ReturnPrice,
+                            ["currency"] = "PHP", ["transfers"] = 0, ["link"] = "/search/example"
+                        });
+                    }
+                }
+                response = new JsonObject { ["success"] = true, ["data"] = data };
+            }
+            else
+            {
+                SearchRequests++;
+                if (FailVerification)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest));
+                bool outbound = uri.Query.Contains("departure_id=MNL", StringComparison.Ordinal);
+                var flight = outbound ? Outbound() : Inbound();
+                flight["type"] = "One way";
+                flight["price"] = outbound ? OutboundPrice : VerifiedReturnPrice ?? ReturnPrice;
+                flight["flights"]![0]!["travel_class"] = Cabin;
+                if (outbound)
+                {
+                    flight["flights"]![0]!["departure_airport"]!["time"] = $"{OutboundDate:yyyy-MM-dd} 23:00";
+                    flight["flights"]![0]!["arrival_airport"]!["time"] = OutboundArrival ?? $"{OutboundDate.AddDays(1):yyyy-MM-dd} 04:00";
+                }
+                else
+                {
+                    flight["flights"]![0]!["departure_airport"]!["time"] = $"{ReturnDate:yyyy-MM-dd} 08:00";
+                    flight["flights"]![0]!["arrival_airport"]!["time"] = $"{ReturnDate:yyyy-MM-dd} 12:00";
+                    flight["flights"]![0]!["arrival_airport"]!["id"] = ReturnDestination;
+                }
+                response = new JsonObject { ["best_flights"] = new JsonArray(flight) };
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(response.ToJsonString(), Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
     private sealed class FakeEmail : IEmailSender
     {
         public List<string> Messages { get; } = [];
@@ -711,10 +1221,13 @@ public sealed class FlightWatchTests
     {
         public int SearchRequests { get; private set; }
         public int DiscoveryRequests { get; private set; }
+        public string Origin { get; init; } = "MNL";
+        public List<Uri> Requests { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var uri = request.RequestUri!;
+            Requests.Add(uri);
             if (uri.Host == "serpapi.com") SearchRequests++;
             if (uri.Host == "serpapi.com" && networkFailures-- > 0)
                 throw new HttpRequestException("Fixture network failure");
@@ -753,13 +1266,22 @@ public sealed class FlightWatchTests
             {
                 bool january = uri.Query.Contains("departure_at=2027-01", StringComparison.Ordinal);
                 response = new JsonObject { ["success"] = true, ["data"] = new JsonArray() };
-                if (january) response["data"]!.AsArray().Add(Cached());
+                if (january)
+                {
+                    var candidate = Cached();
+                    candidate["origin_airport"] = Origin;
+                    response["data"]!.AsArray().Add(candidate);
+                }
             }
             else if (uri.Query.Contains("booking_token=", StringComparison.Ordinal))
             {
+                var outbound = Outbound();
+                var inbound = Inbound();
+                outbound["flights"]![0]!["departure_airport"]!["id"] = Origin;
+                inbound["flights"]![0]!["arrival_airport"]!["id"] = Origin;
                 response = new JsonObject
                 {
-                    ["selected_flights"] = new JsonArray(Outbound(), Inbound()),
+                    ["selected_flights"] = new JsonArray(outbound, inbound),
                     ["booking_options"] = new JsonArray(together
                         ? new JsonObject { ["together"] = new JsonObject { ["price"] = bookingPrice } }
                         : new JsonObject { ["separate"] = new JsonArray() })

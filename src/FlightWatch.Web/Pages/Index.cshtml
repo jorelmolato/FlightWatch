@@ -1,0 +1,297 @@
+@page
+@model FlightWatch.Web.Pages.IndexModel
+@using System.Globalization
+@using FlightWatch.Web
+@{
+    string Country(string airport) => Model.Config.DestinationCountries.TryGetValue(airport, out var country)
+        ? country : "Other destinations";
+    var destinations = Model.Config.Destinations.Select(Country).Distinct(StringComparer.OrdinalIgnoreCase);
+    var offers = Model.Results?.Offers
+        .OrderBy(o => Country(o.Candidate.Destination), StringComparer.OrdinalIgnoreCase)
+        .ThenBy(o => o.Candidate.Departure)
+        .ThenBy(o => o.Candidate.Destination, StringComparer.Ordinal)
+        .ThenBy(o => o.Price).ToList();
+    var leads = Model.Results?.CachedLeads
+        .OrderBy(c => Country(c.Destination), StringComparer.OrdinalIgnoreCase)
+        .ThenBy(c => c.Departure).ThenBy(c => c.Price).ToList();
+    string LegCountry(OneWayLeg leg) => Country(leg.Lead.Origin == Model.Origin.ToUpperInvariant()
+        ? leg.Lead.Destination : leg.Lead.Origin);
+    var oneWayLegs = Model.Results?.OneWayLegs?
+        .OrderBy(LegCountry, StringComparer.OrdinalIgnoreCase)
+        .ThenBy(leg => leg.Lead.Date).ThenBy(leg => leg.Price).ToList();
+}
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FlightWatch | Find your next flight</title>
+    <script src="/site.js" defer></script>
+    <style>
+        :root { color-scheme: light; font-family: "Segoe UI", Arial, sans-serif; color: #17233c; background: #f5f7fb; }
+        * { box-sizing: border-box; }
+        body { margin: 0; }
+        .shell { max-width: 1180px; margin: auto; padding: 28px 28px 64px; }
+        header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 38px; }
+        .brand { display: flex; gap: 11px; align-items: center; font-weight: 750; font-size: 19px; letter-spacing: -.5px; }
+        .brand-icon { display: grid; place-items: center; width: 38px; height: 38px; background: #164ec7; color: white; border-radius: 12px; }
+        .tag { color: #55708d; font-size: 12px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; }
+        .hero { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 24px; margin-bottom: 28px; }
+        .eyebrow { color: #315dc2; font-size: 12px; font-weight: 750; letter-spacing: .11em; text-transform: uppercase; }
+        h1 { margin: 10px 0 8px; font-size: clamp(32px, 5vw, 48px); line-height: 1.12; letter-spacing: -.045em; }
+        .intro { margin: 0; color: #68778c; font-size: 16px; line-height: 1.6; }
+        button { border: 0; border-radius: 12px; background: #164ec7; color: white; padding: 15px 24px; font: inherit; font-weight: 700; cursor: pointer; box-shadow: 0 5px 16px #164ec72a; white-space: nowrap; }
+        button:hover { background: #103da0; }
+        button:disabled { cursor: wait; background: #7087b9; box-shadow: none; }
+        .search-status { margin: 8px 0 0; color: #68778c; font-size: 12px; }
+        button:focus-visible, a:focus-visible { outline: 3px solid #e8ab3b; outline-offset: 3px; }
+        .layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); align-items: start; gap: 22px; }
+        .panel, .card, .empty, .notice { background: white; border: 1px solid #e4e9f1; border-radius: 16px; }
+        .panel { padding: 22px; }
+        .panel h2 { font-size: 15px; margin: 0 0 20px; }
+        .filter { border-top: 1px solid #edf0f5; padding: 15px 0; }
+        .filter:last-child { padding-bottom: 0; }
+        .label { display: block; color: #8793a3; text-transform: uppercase; letter-spacing: .07em; font-weight: 700; font-size: 10px; margin-bottom: 6px; }
+        .value { font-size: 14px; font-weight: 650; line-height: 1.5; }
+        .filter input:not([type=checkbox]), .filter select { width: 100%; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; color: #17233c; }
+        .filter input[type=checkbox] { margin: 0 7px 0 0; }
+        .filter label { cursor: pointer; }
+        .panel-note { color: #7d8a9b; font-size: 12px; line-height: 1.5; margin: 18px 0 0; }
+        .results-head { display: flex; justify-content: space-between; gap: 16px; align-items: baseline; margin: 0 0 14px; }
+        .results-head h2 { margin: 0; font-size: 19px; letter-spacing: -.02em; }
+        .muted { color: #78889a; font-size: 13px; line-height: 1.55; }
+        .notice { margin-bottom: 14px; padding: 14px 17px; color: #74510a; background: #fff9eb; border-color: #f5dfac; font-size: 13px; line-height: 1.55; }
+        .notice ul { padding-left: 18px; margin: 6px 0 0; }
+        .notice.error { color: #9c3434; background: #fff4f3; border-color: #f2cdca; }
+        .empty { padding: 46px 24px; text-align: center; }
+        .empty-icon { margin: 0 auto 15px; display: grid; place-items: center; width: 54px; height: 54px; border-radius: 18px; background: #edf3ff; color: #2457bc; font-size: 23px; }
+        .empty h3 { margin: 0 0 7px; font-size: 17px; }
+        .empty p { margin: 0 auto; max-width: 400px; }
+        .country { margin: 23px 0 10px; font-size: 12px; font-weight: 750; text-transform: uppercase; letter-spacing: .1em; color: #687c97; }
+        .card { padding: 20px 22px; margin-bottom: 12px; box-shadow: 0 3px 14px #2c497008; }
+        .card-top { display: flex; justify-content: space-between; gap: 15px; align-items: start; }
+        .route { margin: 0; font-size: 19px; font-weight: 750; letter-spacing: -.02em; }
+        .dates { margin: 6px 0 0; color: #738399; font-size: 13px; }
+        .price { color: #164ec7; font-size: 22px; font-weight: 800; white-space: nowrap; }
+        .price small { color: #78889a; font-size: 11px; font-weight: 500; display: block; text-align: right; }
+        .badge { display: inline-block; border-radius: 999px; background: #e8f7ef; color: #167447; padding: 5px 9px; font-size: 11px; font-weight: 750; margin-top: 13px; }
+        .badge.unverified { background: #fff3d4; color: #805500; }
+        .legs { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; border-top: 1px solid #edf0f5; margin-top: 16px; padding-top: 15px; }
+        .segment { font-size: 12px; color: #53647b; line-height: 1.6; margin-top: 5px; overflow-wrap: anywhere; }
+        .card-foot { margin-top: 15px; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+        .card-foot a { color: #164ec7; font-size: 13px; font-weight: 700; text-decoration: none; }
+        .card-foot a:hover { text-decoration: underline; }
+        .footnote { margin-top: 20px; font-size: 12px; color: #8592a4; line-height: 1.6; }
+        @@media (max-width: 760px) {
+            .shell { padding: 20px 18px 44px; }
+            header { margin-bottom: 30px; }
+            .hero { grid-template-columns: 1fr; }
+            .hero form, .hero button { width: 100%; }
+            .layout { grid-template-columns: 1fr; }
+            .panel { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+            .panel h2, .panel-note { grid-column: 1 / -1; }
+            .legs { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+<div class="shell">
+    <header>
+        <div class="brand">
+            <span class="brand-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 9.5 14.5M22 2l-7.5 20-5-7.5L2 9.5 22 2Z" /></svg>
+            </span>
+            FlightWatch<span style="color:#8190a4;font-weight:500">.web</span>
+        </div>
+        <span class="tag">Your personal flight finder</span>
+    </header>
+
+    <section class="hero">
+        <div>
+            <div class="eyebrow">Explore within your budget</div>
+            <h1>Your next trip, within reach.</h1>
+            <p class="intro">Search for flights that match your travel preferences.</p>
+        </div>
+        <form method="post" id="search-form">
+            @Html.AntiForgeryToken()
+            <button type="submit">Search flights &nbsp; &rarr;</button>
+            <p class="search-status" role="status" hidden>Searching providers. This may take several minutes.</p>
+        </form>
+    </section>
+
+    <div class="layout">
+        <aside class="panel" aria-label="Your search parameters">
+            <h2>Your search</h2>
+            <div class="filter"><label class="label" for="trip-mode">Trip type</label><select form="search-form" id="trip-mode" name="SeparateOneWay"><option value="false" selected="@(!Model.SeparateOneWay)">Round trip</option><option value="true" selected="@Model.SeparateOneWay">One-way legs</option></select></div>
+            <div class="filter"><label class="label" for="origin">Flying from (airport code)</label><input form="search-form" id="origin" name="Origin" value="@Model.Origin" minlength="3" maxlength="3" pattern="[A-Za-z]{3}" required></div>
+            <div class="filter"><label class="label" for="country">Destination country</label><select form="search-form" id="country" name="Country"><option value="" selected="@string.IsNullOrEmpty(Model.Country)">All countries</option>@foreach (var name in destinations) {<option value="@name" selected="@string.Equals(name, Model.Country, StringComparison.OrdinalIgnoreCase)">@name</option>}</select></div>
+            <div class="filter" data-trip-mode="false"><label class="label" for="budget">Round-trip budget per person (PHP)</label><input form="search-form" id="budget" name="MaximumPhp" type="number" min="1" max="2147483647" step="1" value="@Model.MaximumPhp" required></div>
+            <div class="filter" data-trip-mode="true"><label class="label" for="leg-budget">One-way leg must be less than (PHP)</label><input form="search-form" id="leg-budget" name="PerLegMaximumPhp" type="number" min="1" max="2147483647" step="1" value="@Model.PerLegMaximumPhp" required></div>
+            <div class="filter"><label class="label" for="from">Depart on or after</label><input form="search-form" id="from" name="From" type="date" value="@(Model.From?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))" required></div>
+            <div class="filter"><label class="label" for="to">Depart on or before</label><input form="search-form" id="to" name="To" type="date" value="@(Model.To?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))" required></div>
+            <div class="filter" data-trip-mode="false"><span class="label">Stay length</span><span class="value">@Model.Config.MinimumStayDays&ndash;@Model.Config.MaximumStayDays days</span><p class="panel-note">The date window applies to the outbound flight.</p></div>
+            <div class="filter" data-trip-mode="true"><p class="panel-note">Find individual flights in either direction departing within this date window. No stay-length filter applies.</p></div>
+            <div class="filter"><span class="label">Stops</span><span class="value">Up to @Model.Config.MaxStops each way</span></div>
+            <div class="filter"><label class="value"><input form="search-form" name="UseSerpApi" type="checkbox" value="true" checked="@Model.UseSerpApi">Verify with SerpApi</label><p class="panel-note">Turn off to avoid SerpApi requests and see unverified cached leads instead.</p></div>
+            <p class="panel-note">One adult &middot; economy. Departure dates can be up to 24 months ahead. Other preferences come from your config.</p>
+        </aside>
+
+        <main>
+            <div class="results-head"><h2>Flight listings</h2><span class="muted">Sorted by country, then departure</span></div>
+            @if (Model.Config.DevelopmentMode)
+            {
+                <div class="notice"><strong>Development mode is on.</strong> Local SerpApi limits are disabled. Provider quotas and charges still apply.</div>
+            }
+            <div class="notice"><strong>Searches use provider requests.</strong> Local quota counts are kept in memory only, reset on restart, and are not shared with the worker or Postman.</div>
+            <div class="notice" data-trip-mode="true">One-way verification uses at most 20 SerpApi requests per search, including retries. Each leg is listed independently and booked separately.</div>
+            @if (!ViewData.ModelState.IsValid)
+            {
+                <div class="notice error" role="alert"><strong>Check your search filters.</strong><ul>
+                    @foreach (var error in ViewData.ModelState.Values.SelectMany(value => value.Errors))
+                    {
+                        <li>@(string.IsNullOrWhiteSpace(error.ErrorMessage) ? "Enter valid search values." : error.ErrorMessage)</li>
+                    }
+                </ul></div>
+            }
+            @if (Model.Error is not null)
+            {
+                <div class="notice error" role="alert">@Model.Error</div>
+            }
+            @if (Model.Results is not null && Model.Results.Warnings.Count > 0)
+            {
+                <div class="notice" role="status"><strong>Search incomplete</strong><ul>
+                    @foreach (var warning in Model.Results.Warnings) { <li>@warning</li> }
+                </ul></div>
+            }
+            @if (offers is null)
+            {
+                <div class="empty">
+                    <div class="empty-icon" aria-hidden="true">&#9992;</div>
+                    <h3>Ready when you are</h3>
+                    <p class="muted">Search on demand to see checked offers. Results are not saved and no emails are sent.</p>
+                    <p class="muted">A search may take several minutes.</p>
+                </div>
+            }
+            else if (oneWayLegs is { Count: > 0 })
+            {
+                @if (!Model.UseSerpApi)
+                {
+                    <div class="notice"><strong>Unverified cached one-way leads.</strong> Prices may be stale; cabin and stops have not been verified.</div>
+                }
+                @foreach (var group in oneWayLegs.GroupBy(LegCountry, StringComparer.OrdinalIgnoreCase))
+                {
+                    <h3 class="country">@group.Key</h3>
+                    @foreach (var leg in group)
+                    {
+                        <article class="card">
+                            <div class="card-top">
+                                <div>
+                                    <h4 class="route">@leg.Lead.Origin &rarr; @leg.Lead.Destination</h4>
+                                    <p class="dates">Depart @leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) &nbsp;&middot;&nbsp; @(leg.Lead.Origin == Model.Origin.ToUpperInvariant() ? "Outbound" : "Return")</p>
+                                </div>
+                                <div class="price">PHP @leg.Price.ToString("#,##0.##", CultureInfo.InvariantCulture)<small>per person &middot; one way</small></div>
+                            </div>
+                            <span class="badge @(Model.UseSerpApi ? "" : "unverified")">@(Model.UseSerpApi ? "Checked one-way search price" : "Unverified cached lead")</span>
+                            @foreach (var segment in leg.Segments)
+                            {
+                                <div class="segment"><strong>@segment.FlightNumber</strong><br>@segment.DepartureAirport @segment.DepartureTime &rarr; @segment.ArrivalAirport @segment.ArrivalTime</div>
+                            }
+                            @if (leg.Lead.Link.Length > 0)
+                            {
+                                <div class="card-foot"><a href="@leg.Lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a></div>
+                            }
+                        </article>
+                    }
+                }
+                <p class="footnote">Each flight is independent; no return journey is guaranteed. Cached search links may not match checked flights. Fares, availability, baggage and other fees can change.</p>
+            }
+            else if (Model.SeparateOneWay)
+            {
+                <div class="empty">
+                    <div class="empty-icon" aria-hidden="true">&#8981;</div>
+                    <h3>No matching one-way legs found</h3>
+                    <p class="muted">Provider coverage and verification limits can affect results. Try a different budget or date window.</p>
+                </div>
+            }
+            else if (leads is { Count: > 0 })
+            {
+                <div class="notice"><strong>Unverified cached leads.</strong> Prices and availability may be stale. Cabin, exact stay length and stops have not been verified; these leads may not meet your configured filters.</div>
+                @foreach (var group in leads.GroupBy(c => Country(c.Destination), StringComparer.OrdinalIgnoreCase))
+                {
+                    <h3 class="country">@group.Key</h3>
+                    @foreach (var lead in group)
+                    {
+                        <article class="card">
+                            <div class="card-top">
+                                <div>
+                                    <h4 class="route">@Model.Origin.ToUpperInvariant() &rarr; @lead.Destination</h4>
+                                    <p class="dates">Depart @lead.Departure.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) &nbsp;&middot;&nbsp; Return @lead.Returning.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)</p>
+                                    <p class="dates">Departure to return: @FlightWatch.Web.Pages.IndexModel.TripLength(lead)</p>
+                                </div>
+                                <div class="price">PHP @lead.Price.ToString("#,##0.##", CultureInfo.InvariantCulture)<small>cached &middot; round trip</small></div>
+                            </div>
+                            <span class="badge unverified">Unverified cached lead</span>
+                            @if (lead.Link.Length > 0)
+                            {
+                                <div class="card-foot"><a href="@lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a></div>
+                            }
+                        </article>
+                    }
+                }
+            }
+            else if (offers.Count == 0)
+            {
+                <div class="empty">
+                    <div class="empty-icon" aria-hidden="true">&#8981;</div>
+                    <h3>@(Model.UseSerpApi ? "No checked offers found" : "No cached leads found")</h3>
+                    <p class="muted">That doesn’t mean no flights are available. Results depend on provider coverage and available verification requests.</p>
+                </div>
+            }
+            else
+            {
+                @foreach (var group in offers.GroupBy(o => Country(o.Candidate.Destination), StringComparer.OrdinalIgnoreCase))
+                {
+                    <h3 class="country">@group.Key</h3>
+                    @foreach (var offer in group)
+                    {
+                        <article class="card">
+                            <div class="card-top">
+                                <div>
+                                    <h4 class="route">@Model.Origin.ToUpperInvariant() &rarr; @offer.Candidate.Destination</h4>
+                                    <p class="dates">Depart @offer.Candidate.Departure.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) &nbsp;&middot;&nbsp; Return @offer.Candidate.Returning.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)</p>
+                                    <p class="dates">Departure to return: @FlightWatch.Web.Pages.IndexModel.TripLength(offer.Candidate)</p>
+                                </div>
+                                <div class="price">PHP @offer.Price.ToString("#,##0.##", CultureInfo.InvariantCulture)<small>per person &middot; round trip</small></div>
+                            </div>
+                            <span class="badge">Checked against your filters</span>
+                            <div class="legs">
+                                @foreach (var leg in new[] { (Label: "Outbound", Segments: offer.Outbound), (Label: "Return", Segments: offer.Inbound) })
+                                {
+                                    <div><span class="label">@leg.Label &middot; @(leg.Segments.Count - 1) stop(s)</span>
+                                        @foreach (var segment in leg.Segments)
+                                        {
+                                            <div class="segment"><strong>@segment.FlightNumber</strong><br>@segment.DepartureAirport @segment.DepartureTime &rarr; @segment.ArrivalAirport @segment.ArrivalTime</div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                            <div class="card-foot">
+                                <span class="muted">Checked @offer.Observed.ToString("dd MMM yyyy HH:mm zzz", CultureInfo.InvariantCulture)</span>
+                                @if (offer.Candidate.Link.Length > 0)
+                                {
+                                    <a href="@offer.Candidate.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a>
+                                }
+                            </div>
+                        </article>
+                    }
+                }
+            }
+            @if (Model.Results is not null && Model.UseSerpApi && !Model.SeparateOneWay)
+            {
+                <p class="footnote">@Model.Results.UnverifiedCount cached lead(s) had no matching checked offer and are not shown. Search links refer to cached leads and may not match the checked offer. Prices and availability can change; baggage, travel taxes and other fees may be extra.</p>
+            }
+        </main>
+    </div>
+</div>
+</body>
+</html>

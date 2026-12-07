@@ -1,0 +1,27 @@
+{
+  "origin": "MNL",
+  "destinations": ["NRT", "HND", "KIX", "TPE", "PVG", "SHA"],
+  "priority_destinations": ["NRT", "HND", "KIX"],
+  "destination_countries": {
+    "NRT": "Japan",
+    "HND": "Japan",
+    "KIX": "Japan",
+    "TPE": "Taiwan",
+    "PVG": "China",
+    "SHA": "China"
+  },
+  "maximum_php": 15000,
+  "months_ahead": 6,
+  "minimum_stay_days": 3,
+  "maximum_stay_days": 14,
+  "max_stops": 1,
+  "daily_search_limit": 7,
+  "monthly_search_limit": 200,
+  "development_mode": false,
+  "price_drop_php": 500,
+  "resend_after_days": 7,
+  "database": "flightwatch.sqlite3",
+  "smtp_host": "smtp.example.com",
+  "smtp_port": 587,
+  "smtp_security": "starttls"
+}

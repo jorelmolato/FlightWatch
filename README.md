@@ -6,6 +6,54 @@ The previous Python implementation remains in `flightwatch` and `tests` for refe
 
 Open `FlightWatch.sln` in Visual Studio to edit the worker and tests together.
 
+## Browse flights locally
+
+`FlightWatch.Web` is a separate, local-only website for searching on demand instead of receiving email. It uses `config.json` for default search parameters and flight-provider credentials, but does not require SMTP credentials or database/alert settings. Change the departure airport, budget and inclusive departure date window for each search without changing the worker's configuration. Dates must start today or later and end within 24 months. Pick **All countries** or a single **Destination country** from the dropdown (it applies to both trip types); stay length and stops remain configured in `config.json`.
+
+By default, the website shows only checked round-trip offers; leads that cannot be verified are counted but not displayed. **Verify with SerpApi** starts unchecked, so no SerpApi requests are made and Travelpayouts cached leads are shown instead. Those leads are unverified: availability and prices may be stale, and cabin, actual stay and stops may not meet your filters. Check the box to verify offers.
+
+Choose **One-way legs** to find individual outbound and return-direction flights departing within the selected date window, each strictly below the adjustable per-leg PHP budget (default PHP 5,000). No matching opposite leg or stay-length range is required. The round-trip budget does not apply. Verification uses one-way search prices, not booking quotes, and makes at most 20 SerpApi requests per search including retries, even in development mode. With verification off, cached leads may be stale and their cabin and stops are not confirmed. Each leg is independent, not a protected round trip.
+
+Run it from the solution directory:
+
+```powershell
+dotnet run --project src\FlightWatch.Web\FlightWatch.Web.csproj
+```
+
+Open `http://127.0.0.1:5088` and select **Search flights**. In Visual Studio, set `FlightWatch.Web` as the startup project. To use a different config, append `-- --config <path>` to the command. Searches can take several minutes and can use multiple SerpApi requests.
+
+The website sends no email and writes no flight data, request logs, quota database or alert history. Its quota counters exist only in memory and reset on restart; they are **not shared** with the worker, Postman or other website instances. Do not rely on them as an account-wide spending limit. `development_mode: true` bypasses even those in-memory limits, and provider limits and charges still apply. The site listens on the local machine only and has no user authentication, so other local users can access it; it is not intended for public deployment.
+
+## Deploy the website to Azure
+
+Only `FlightWatch.Web` is deployed; the console worker is not. When the `FLIGHTWATCH_KEY_VAULT_URI` app setting is present the website runs in Azure mode: it listens on the platform port, reads non-secret defaults from the bundled `config.azure.json`, and loads the `travelpayouts-token` and (optional) `serpapi-key` secrets from Key Vault using the app's managed identity. No credentials are stored in app settings or source. Requests are rejected with 401 unless App Service authentication (Microsoft Entra) has signed the caller in, because the site spends your API quota.
+
+1. Register an app in Microsoft Entra (web platform, redirect URI `https://<webAppName>.azurewebsites.net/.auth/login/aad/callback`, ID tokens enabled), create a client secret, and set **Assignment required** on its enterprise application so only you can sign in.
+2. Deploy `infra\web.bicep` (App Service plan, web app with managed identity and Entra sign-in, and an RBAC Key Vault granting the app **Key Vault Secrets User**). It runs a single instance because quota state is in memory.
+
+```powershell
+az group create -n flightwatch-rg -l southeastasia
+az deployment group create -g flightwatch-rg -f infra\web.bicep `
+  -p webAppName=<unique-name> keyVaultName=<unique-vault> entraClientId=<client-id> entraClientSecret=<client-secret>
+```
+
+3. Grant yourself **Key Vault Secrets Officer** on the vault, then add the secrets:
+
+```powershell
+az keyvault secret set --vault-name <unique-vault> -n travelpayouts-token --value <token>
+az keyvault secret set --vault-name <unique-vault> -n serpapi-key --value <key>
+```
+
+4. Publish and deploy:
+
+```powershell
+dotnet publish src\FlightWatch.Web -c Release -o publish\web
+Compress-Archive publish\web\* publish\web.zip -Force
+az webapp deploy -g flightwatch-rg -n <unique-name> --src-path publish\web.zip --type zip
+```
+
+Change search defaults by editing `src\FlightWatch.Web\config.azure.json` and redeploying. The App Service plan, Key Vault and Entra sign-in are billable Azure resources.
+
 ## What it searches
 
 The example configuration searches for one adult in economy, round trip from Manila (MNL) to Tokyo (NRT/HND), Osaka (KIX), Taipei (TPE), or Shanghai (PVG/SHA). It looks for departures within the next six calendar months, a 3–14-calendar-day stay, at most one stop each way, and a fare of at most PHP 15,000. The return flight can be after the six-month window. Checked baggage is not required.

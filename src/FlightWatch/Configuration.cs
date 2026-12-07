@@ -20,12 +20,12 @@ public sealed class Configuration
     public required int DailySearchLimit { get; init; }
     public required int MonthlySearchLimit { get; init; }
     public bool DevelopmentMode { get; init; }
-    public required int PriceDropPhp { get; init; }
-    public required int ResendAfterDays { get; init; }
-    public required string Database { get; init; }
-    public required string SmtpHost { get; init; }
-    public required int SmtpPort { get; init; }
-    public required string SmtpSecurity { get; init; }
+    public int PriceDropPhp { get; init; } = -1;
+    public int ResendAfterDays { get; init; }
+    public string Database { get; init; } = "";
+    public string SmtpHost { get; init; } = "";
+    public int SmtpPort { get; init; }
+    public string SmtpSecurity { get; init; } = "";
     public string? SmtpUsername { get; init; }
     public string? SmtpPassword { get; init; }
     public string? EmailFrom { get; init; }
@@ -61,16 +61,16 @@ public sealed class Configuration
             "Create it from config.example.json or specify its path with --config.");
     }
 
-    public static Configuration Load(string path)
+    public static Configuration Load(string path, bool searchOnly = false)
     {
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
         var config = JsonSerializer.Deserialize<Configuration>(File.ReadAllText(path), options)
             ?? throw new InvalidDataException("Configuration must be a JSON object.");
-        config.Validate();
+        config.Validate(searchOnly);
         return config;
     }
 
-    private void Validate()
+    private void Validate(bool searchOnly)
     {
         static bool Airport(string? value) =>
             value is { Length: 3 } && value.All(c => c is >= 'A' and <= 'Z');
@@ -82,18 +82,22 @@ public sealed class Configuration
             PriorityDestinations.Any(x => !Airport(x) || !Destinations.Contains(x)))
             throw new InvalidDataException("Origin and destinations must be valid uppercase airport codes.");
         if (MaximumPhp <= 0 || MonthsAhead <= 0 || DailySearchLimit is <= 0 or > 7 ||
-            MonthlySearchLimit is <= 0 or > 200 || ResendAfterDays <= 0 ||
+            MonthlySearchLimit is <= 0 or > 200 ||
             MinimumStayDays < 0 || MaximumStayDays < MinimumStayDays ||
-            MaxStops < 0 || PriceDropPhp < 0)
+            MaxStops < 0 || (!searchOnly && (ResendAfterDays <= 0 || PriceDropPhp < 0)))
             throw new InvalidDataException("Invalid search limits, stay, price or quota settings.");
-        if (string.IsNullOrWhiteSpace(Database) || string.IsNullOrWhiteSpace(SmtpHost) ||
-            SmtpPort is < 1 or > 65535 || SmtpSecurity is not ("starttls" or "ssl"))
+        if (!searchOnly && (string.IsNullOrWhiteSpace(Database) || string.IsNullOrWhiteSpace(SmtpHost) ||
+            SmtpPort is < 1 or > 65535 || SmtpSecurity is not ("starttls" or "ssl")))
             throw new InvalidDataException("Invalid database or SMTP settings.");
     }
 }
 
 public static class Secrets
 {
+    public static (string DiscoveryToken, string? SearchKey) ForSearch(Configuration config) => (
+        Resolve(config.TravelpayoutsToken, config.TravelpayoutsTokenEnv, "travelpayouts_token", required: true)!,
+        Resolve(config.SerpapiKey, config.SerpapiKeyEnv, "serpapi_key", required: false));
+
     public static Credentials FromConfiguration(Configuration config) => new(
         Resolve(config.TravelpayoutsToken, config.TravelpayoutsTokenEnv, "travelpayouts_token", required: true)!,
         Resolve(config.SerpapiKey, config.SerpapiKeyEnv, "serpapi_key", required: false),

@@ -11,6 +11,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests-dotnet", "tests-dotne
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FlightWatch.Tests", "tests-dotnet\FlightWatch.Tests\FlightWatch.Tests.csproj", "{842CD817-CB8D-4D41-ADA0-9B25A8A31D4C}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FlightWatch.Web", "src\FlightWatch.Web\FlightWatch.Web.csproj", "{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -45,6 +47,18 @@ Global
 		{842CD817-CB8D-4D41-ADA0-9B25A8A31D4C}.Release|x64.Build.0 = Release|Any CPU
 		{842CD817-CB8D-4D41-ADA0-9B25A8A31D4C}.Release|x86.ActiveCfg = Release|Any CPU
 		{842CD817-CB8D-4D41-ADA0-9B25A8A31D4C}.Release|x86.Build.0 = Release|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Debug|x64.Build.0 = Debug|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Debug|x86.Build.0 = Debug|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Release|Any CPU.Build.0 = Release|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Release|x64.ActiveCfg = Release|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Release|x64.Build.0 = Release|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Release|x86.ActiveCfg = Release|Any CPU
+		{BD047FAE-BF96-4FB3-85A9-C1ABC5707A92}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

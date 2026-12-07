@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\FlightWatch\FlightWatch.csproj" />
+    <ProjectReference Include="..\..\src\FlightWatch.Web\FlightWatch.Web.csproj" />
   </ItemGroup>
 
   <ItemGroup>
