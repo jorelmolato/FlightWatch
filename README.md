@@ -14,7 +14,7 @@ Open `FlightWatch.sln` in Visual Studio to edit the worker and tests together.
 
 Choose **One-way legs** to find individual outbound and return-direction flights departing within the selected date window, each strictly below the adjustable per-leg PHP budget (default PHP 5,000). Results are grouped into outbound and inbound containers. No matching opposite leg or stay-length range is required. The round-trip budget does not apply. Verification uses one-way search prices, not booking quotes, and makes at most 20 SerpApi requests per search including retries, even in development mode. With verification off, cached leads may be stale and their cabin and stops are not confirmed. Each leg is independent, not a protected round trip.
 
-Select **Save to compare** on round trips or one-way legs to keep their prices and details side by side, and remove them when finished. The list is stored only in your browser, survives searches and restarts, and does not sync across browsers or devices. Saved prices are snapshots, not live updates or bookings; clearing browser site data removes them.
+Select **Save to compare** on round trips or one-way legs to keep their prices and details in the floating comparison panel, which stays accessible while scrolling. Use **Compare flights** to open or close it, and remove flights when finished. The list is stored only in your browser, survives searches and restarts, and does not sync across browsers or devices. Saved prices are snapshots, not live updates or bookings; clearing browser site data removes them.
 
 Run it from the solution directory:
 

@@ -95,7 +95,10 @@
         .card-foot { margin-top: 15px; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
         .card-foot a { color: #164ec7; font-size: 13px; font-weight: 700; text-decoration: none; }
         .card-foot a:hover { text-decoration: underline; }
-        .compare-panel { margin-bottom: 24px; padding: 20px; background: white; border: 1px solid #e4e9f1; border-radius: 16px; }
+        .compare-widget { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); z-index: 10; width: min(540px, calc(100vw - 32px)); pointer-events: none; }
+        .compare-panel, .compare-toggle { pointer-events: auto; }
+        .compare-panel { max-height: min(60vh, 550px); overflow-y: auto; overscroll-behavior: contain; margin-bottom: 10px; padding: 20px; background: white; border: 1px solid #e4e9f1; border-radius: 16px; box-shadow: 0 8px 30px #17233c33; }
+        .compare-toggle { display: block; margin-left: auto; }
         .compare-panel h2 { margin: 0; font-size: 19px; }
         .compare-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
         .compare-item { padding: 16px; background: #f5f7fb; border: 1px solid #e4e9f1; border-radius: 12px; overflow-wrap: anywhere; }
@@ -162,13 +165,6 @@
         </aside>
 
         <main>
-            <section id="compare-panel" class="compare-panel" aria-labelledby="compare-heading" hidden>
-                <h2 id="compare-heading">Compare flights <span id="compare-count" aria-live="polite">(0)</span></h2>
-                <p class="muted">Saved in this browser only. Prices are snapshots and do not update automatically; saving does not book a flight.</p>
-                <p id="compare-error" class="compare-error" role="alert" hidden></p>
-                <p id="compare-empty" class="muted">Save flights from your results to compare them here.</p>
-                <div id="compare-list" class="compare-list"></div>
-            </section>
             <noscript><div class="notice">Enable JavaScript to save flights for comparison.</div></noscript>
             <div class="results-head"><h2>Flight listings</h2><span class="muted">@(Model.SeparateOneWay ? "Grouped by direction and country, then departure" : "Sorted by country, then departure")</span></div>
             @if (Model.Config.DevelopmentMode)
@@ -353,5 +349,15 @@
         </main>
     </div>
 </div>
+<aside id="compare-widget" class="compare-widget" aria-label="Flight comparison" hidden>
+    <section id="compare-panel" class="compare-panel" aria-labelledby="compare-heading" tabindex="0" hidden>
+        <h2 id="compare-heading">Compare flights</h2>
+        <p class="muted">Saved in this browser only. Prices are snapshots and do not update automatically; saving does not book a flight.</p>
+        <p id="compare-error" class="compare-error" role="alert" hidden></p>
+        <p id="compare-empty" class="muted">Save flights from your results to compare them here.</p>
+        <div id="compare-list" class="compare-list"></div>
+    </section>
+    <button id="compare-toggle" class="compare-toggle" type="button" aria-controls="compare-panel" aria-expanded="false">Compare flights <span id="compare-count" aria-live="polite">(0)</span></button>
+</aside>
 </body>
 </html>

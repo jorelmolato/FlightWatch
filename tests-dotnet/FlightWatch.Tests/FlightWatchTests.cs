@@ -735,6 +735,9 @@ public sealed class FlightWatchTests
         Assert.Contains("rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"", initial);
         Assert.Contains("rel=\"apple-touch-icon\" href=\"/icon-180.png\"", initial);
         Assert.Contains("name=\"theme-color\" content=\"#164ec7\"", initial);
+        Assert.Contains("id=\"compare-widget\" class=\"compare-widget\" aria-label=\"Flight comparison\" hidden", initial);
+        Assert.Contains("id=\"compare-panel\" class=\"compare-panel\" aria-labelledby=\"compare-heading\" tabindex=\"0\" hidden", initial);
+        Assert.Contains("aria-controls=\"compare-panel\" aria-expanded=\"false\"", initial);
 
         using var manifestResponse = await browser.GetAsync("manifest.webmanifest");
         manifestResponse.EnsureSuccessStatusCode();

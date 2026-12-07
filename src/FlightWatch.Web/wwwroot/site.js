@@ -22,7 +22,9 @@ form.addEventListener('submit', () => {
 
 const compareKey = 'flightwatch.compare.v1';
 const compareFields = ['kind', 'route', 'dates', 'details', 'status', 'price', 'link'];
+const compareWidget = document.getElementById('compare-widget');
 const comparePanel = document.getElementById('compare-panel');
+const compareToggle = document.getElementById('compare-toggle');
 const compareCount = document.getElementById('compare-count');
 const compareList = document.getElementById('compare-list');
 const compareEmpty = document.getElementById('compare-empty');
@@ -67,8 +69,22 @@ function readFlights() {
 function showCompareError(message) {
     compareError.textContent = message;
     compareError.hidden = false;
+    setCompareOpen(true);
     saveButtons.forEach((button) => { button.disabled = true; });
 }
+
+function setCompareOpen(open) {
+    comparePanel.hidden = !open;
+    compareToggle.setAttribute('aria-expanded', String(open));
+}
+
+compareToggle.addEventListener('click', () => setCompareOpen(comparePanel.hidden));
+document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || comparePanel.hidden) return;
+    const focusWasInside = comparePanel.contains(document.activeElement);
+    setCompareOpen(false);
+    if (focusWasInside) compareToggle.focus();
+});
 
 function addText(parent, tag, text, className) {
     const element = document.createElement(tag);
@@ -132,7 +148,7 @@ function renderFlights(flights) {
     });
 }
 
-comparePanel.hidden = false;
+compareWidget.hidden = false;
 try {
     renderFlights(readFlights());
 } catch {
@@ -150,6 +166,7 @@ saveButtons.forEach((button) => {
             if (!flights.some((item) => flightKey(item) === flightKey(flight))) flights.push(flight);
             localStorage.setItem(compareKey, JSON.stringify(flights));
             renderFlights(flights);
+            setCompareOpen(true);
         } catch {
             showCompareError('Could not save the flight. Check the flight details and browser storage, then reload the page.');
         }
