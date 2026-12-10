@@ -21,6 +21,65 @@
     var oneWayLegs = Model.Results?.OneWayLegs?
         .OrderBy(LegCountry, StringComparer.OrdinalIgnoreCase)
         .ThenBy(leg => leg.Lead.Date).ThenBy(leg => leg.Price).ToList();
+    var flagData = new Dictionary<string, (string Code, string[] Colors)>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Japan"] = ("JP", ["#bc002d", "#ffffff", "#bc002d"]),
+        ["Taiwan"] = ("TW", ["#fe0000", "#000095", "#ffffff"]),
+        ["China"] = ("CN", ["#de2910", "#de2910", "#ffde00"]),
+        ["South Korea"] = ("KR", ["#cd2e3a", "#ffffff", "#0047a0"]),
+        ["Hong Kong"] = ("HK", ["#de2910", "#ffffff", "#de2910"]),
+        ["Singapore"] = ("SG", ["#ed2939", "#ffffff", "#ed2939"]),
+        ["Thailand"] = ("TH", ["#a51931", "#f4f5f8", "#2d2a4a"]),
+        ["Vietnam"] = ("VN", ["#da251d", "#da251d", "#ffff00"]),
+        ["Malaysia"] = ("MY", ["#cc0001", "#ffffff", "#010066"]),
+        ["Indonesia"] = ("ID", ["#ce1126", "#ce1126", "#ffffff"]),
+        ["Philippines"] = ("PH", ["#0038a8", "#ce1126", "#fcd116"]),
+        ["Australia"] = ("AU", ["#00008b", "#ffffff", "#ff0000"]),
+        ["United States"] = ("US", ["#b22234", "#ffffff", "#3c3b6e"]),
+        ["United Arab Emirates"] = ("AE", ["#00732f", "#ffffff", "#ff0000"]),
+        ["France"] = ("FR", ["#0055a4", "#ffffff", "#ef4135"]),
+        ["United Kingdom"] = ("GB", ["#012169", "#ffffff", "#c8102e"]),
+        ["Macau"] = ("MO", ["#00785e", "#ffffff", "#00785e"]),
+        ["Cambodia"] = ("KH", ["#032ea1", "#e00025", "#032ea1"]),
+        ["India"] = ("IN", ["#ff9933", "#ffffff", "#138808"]),
+    };
+    string[] FlagColors(string country) => flagData.TryGetValue(country, out var f) ? f.Colors : ["#78889a", "#dfe5ee", "#78889a"];
+    string Flag(string country) => flagData.TryGetValue(country, out var f)
+        ? string.Concat(f.Code.Select(ch => char.ConvertFromUtf32(0x1F1E6 + ch - 'A'))) : "\U0001F30D";
+    string FlagStyle(string country) { var c = FlagColors(country); return $"--f1:{c[0]};--f2:{c[1]};--f3:{c[2]}"; }
+    string CountryId(string country) => "country-" + new string(country.ToLowerInvariant().Select(ch => char.IsLetterOrDigit(ch) ? ch : '-').ToArray());
+    var navCountries = (Model.SeparateOneWay
+        ? (oneWayLegs ?? []).Select(LegCountry)
+        : offers is { Count: > 0 } ? offers.Select(o => Country(o.Candidate.Destination))
+        : (leads ?? []).Select(c => Country(c.Destination)))
+        .GroupBy(name => name, StringComparer.OrdinalIgnoreCase).Select(g => (Name: g.Key, Count: g.Count())).ToList();
+    Func<(OneWayLeg Leg, bool Outbound), object> LegCard = @<article class="card @(item.Outbound ? "" : "inbound-card")">
+        <div class="card-top">
+            <div>
+                <h4 class="route">@item.Leg.Lead.Origin &rarr; @item.Leg.Lead.Destination</h4>
+                <p class="dates">Depart @item.Leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) &nbsp;&middot;&nbsp; @(item.Outbound ? "Outbound" : "Inbound")</p>
+            </div>
+            <div class="price">PHP @item.Leg.Price.ToString("#,##0.##", CultureInfo.InvariantCulture)<small>per person &middot; one way</small></div>
+        </div>
+        <span class="badge @(Model.UseSerpApi ? "" : "unverified")">@(Model.UseSerpApi ? "Checked one-way search price" : "Unverified cached lead")</span>
+        @foreach (var segment in item.Leg.Segments)
+        {
+            <div class="segment"><strong>@segment.FlightNumber</strong><br>@segment.DepartureAirport @segment.DepartureTime &rarr; @segment.ArrivalAirport @segment.ArrivalTime</div>
+        }
+        <div class="card-foot">
+            <button type="button" class="compare-action" data-save-flight hidden
+                data-kind="@(item.Outbound ? "One-way outbound" : "One-way inbound")"
+                data-route="@item.Leg.Lead.Origin to @item.Leg.Lead.Destination"
+                data-dates="Depart @item.Leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)"
+                data-details="@SegmentDetails(item.Leg.Segments)"
+                data-status="@(Model.UseSerpApi ? "Checked one-way search price" : "Unverified cached lead")"
+                data-price="@item.Leg.Price.ToString(CultureInfo.InvariantCulture)" data-link="@item.Leg.Lead.Link">Save to compare</button>
+            @if (item.Leg.Lead.Link.Length > 0)
+            {
+                <a href="@item.Leg.Lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a>
+            }
+        </div>
+    </article>;
 }
 <!doctype html>
 <html lang="en">
@@ -89,6 +148,20 @@
         .empty h3 { margin: 0 0 7px; font-size: 17px; }
         .empty p { margin: 0 auto; max-width: 400px; }
         .country { margin: 23px 0 10px; font-size: 12px; font-weight: 750; text-transform: uppercase; letter-spacing: .1em; color: #687c97; }
+        .country-nav { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; overflow-x: auto; padding: 10px 0; margin: 0 0 12px; background: #f5f7fb; }
+        .country-nav a { flex: none; display: inline-flex; gap: 6px; align-items: center; padding: 6px 12px; border-radius: 999px; background: white; border: 1px solid #e4e9f1; border-bottom: 3px solid var(--f1); color: #17233c; font-size: 13px; font-weight: 650; text-decoration: none; }
+        .country-nav a:hover { background: color-mix(in srgb, var(--f1) 10%, white); }
+        .count { color: #78889a; font-size: 11px; font-weight: 600; }
+        .country-group { position: relative; margin: 0 0 22px; padding: 0 0 6px 16px; scroll-margin-top: 64px; }
+        .country-group::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; border-radius: 6px; background: linear-gradient(to bottom, var(--f1) 0 33%, var(--f2) 33% 66%, var(--f3) 66%); box-shadow: inset 0 0 0 1px #17233c1a; }
+        .country-head { position: sticky; top: 54px; z-index: 4; display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--f1) 30%, white); background: color-mix(in srgb, var(--f1) 12%, white); font-size: 16px; }
+        .country-head .flag { font-size: 22px; }
+        .country-group .card { border-left: 4px solid var(--f1); }
+        .trip { margin-bottom: 16px; }
+        .trip > .card { margin-bottom: 8px; }
+        .inbound-list { margin-left: 28px; padding-left: 14px; border-left: 2px dashed color-mix(in srgb, var(--f1) 45%, white); }
+        .inbound-list .label { margin: 6px 0; }
+        .inbound-list .card { padding: 14px 18px; background: #fbfcfe; }
         .leg-group { background: #edf2fa; border: 1px solid #dce5f2; border-radius: 16px; padding: 18px; margin-bottom: 16px; }
         .leg-group h3 { margin: 0; font-size: 17px; }
         .leg-group .country { margin-top: 16px; }
@@ -177,7 +250,16 @@
 
         <main>
             <noscript><div class="notice">Enable JavaScript to save flights for comparison.</div></noscript>
-            <div class="results-head"><h2>Flight listings</h2><span class="muted">@(Model.SeparateOneWay ? "Grouped by direction and country, then departure" : "Sorted by country, then departure")</span></div>
+            <div class="results-head"><h2>Flight listings</h2><span class="muted">@(Model.SeparateOneWay ? "Grouped by country; inbound flights nested under each outbound" : "Grouped by country, then departure")</span></div>
+            @if (navCountries.Count > 1)
+            {
+                <nav class="country-nav" aria-label="Jump to country">
+                    @foreach (var nav in navCountries)
+                    {
+                        <a href="#@CountryId(nav.Name)" style="@FlagStyle(nav.Name)"><span aria-hidden="true">@Flag(nav.Name)</span> @nav.Name <span class="count">@nav.Count</span></a>
+                    }
+                </nav>
+            }
             @if (Model.Config.DevelopmentMode)
             {
                 <div class="notice"><strong>Development mode is on.</strong> Local SerpApi limits are disabled. Provider quotas and charges still apply.</div>
@@ -218,50 +300,55 @@
                 {
                     <div class="notice"><strong>Unverified cached one-way leads.</strong> Prices may be stale; cabin and stops have not been verified.</div>
                 }
-                @foreach (bool outbound in new[] { true, false })
+                var home = Model.Origin.ToUpperInvariant();
+                var outboundLegs = (oneWayLegs ?? []).Where(leg => leg.Lead.Origin == home).ToList();
+                var inboundLegs = (oneWayLegs ?? []).Where(leg => leg.Lead.Origin != home).ToList();
+                if (outboundLegs.Count == 0)
                 {
-                    var direction = outbound ? "outbound" : "inbound";
-                    var directionLegs = (oneWayLegs ?? []).Where(leg =>
-                        (leg.Lead.Origin == Model.Origin.ToUpperInvariant()) == outbound).ToList();
-                    <section class="leg-group" aria-labelledby="@(direction)-heading">
-                        <h3 id="@(direction)-heading">@(outbound ? "Outbound flights" : "Inbound flights")</h3>
-                        @if (directionLegs.Count == 0)
+                    <p class="muted">No matching outbound flights found.</p>
+                }
+                @foreach (var group in (oneWayLegs ?? []).GroupBy(LegCountry, StringComparer.OrdinalIgnoreCase))
+                {
+                    var groupOutbound = group.Where(leg => leg.Lead.Origin == home).ToList();
+                    <section class="country-group" id="@CountryId(group.Key)" style="@FlagStyle(group.Key)">
+                        <h3 class="country-head"><span class="flag" aria-hidden="true">@Flag(group.Key)</span> @group.Key <span class="count">@group.Count() flight(s)</span></h3>
+                        @foreach (var leg in groupOutbound)
                         {
-                            <p class="muted">No matching @direction flights found.</p>
-                        }
-                        @foreach (var group in directionLegs.GroupBy(LegCountry, StringComparer.OrdinalIgnoreCase))
-                        {
-                            <h4 class="country">@group.Key</h4>
-                            @foreach (var leg in group)
-                            {
-                                <article class="card">
-                                    <div class="card-top">
-                                        <div>
-                                            <h4 class="route">@leg.Lead.Origin &rarr; @leg.Lead.Destination</h4>
-                                            <p class="dates">Depart @leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) &nbsp;&middot;&nbsp; @(outbound ? "Outbound" : "Inbound")</p>
-                                        </div>
-                                        <div class="price">PHP @leg.Price.ToString("#,##0.##", CultureInfo.InvariantCulture)<small>per person &middot; one way</small></div>
-                                    </div>
-                                    <span class="badge @(Model.UseSerpApi ? "" : "unverified")">@(Model.UseSerpApi ? "Checked one-way search price" : "Unverified cached lead")</span>
-                                    @foreach (var segment in leg.Segments)
+                            var returns = inboundLegs.Where(inbound => inbound.Lead.Origin == leg.Lead.Destination &&
+                                inbound.Lead.Date > leg.Lead.Date).OrderBy(inbound => inbound.Lead.Date).ThenBy(inbound => inbound.Price).ToList();
+                            <div class="trip">
+                                @LegCard((leg, true))
+                                <div class="inbound-list">
+                                    @if (returns.Count == 0)
                                     {
-                                        <div class="segment"><strong>@segment.FlightNumber</strong><br>@segment.DepartureAirport @segment.DepartureTime &rarr; @segment.ArrivalAirport @segment.ArrivalTime</div>
+                                        <p class="muted">No later inbound flights from @leg.Lead.Destination found.</p>
                                     }
-                                    <div class="card-foot">
-                                        <button type="button" class="compare-action" data-save-flight hidden
-                                            data-kind="@(outbound ? "One-way outbound" : "One-way inbound")"
-                                            data-route="@leg.Lead.Origin to @leg.Lead.Destination"
-                                            data-dates="Depart @leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)"
-                                            data-details="@SegmentDetails(leg.Segments)"
-                                            data-status="@(Model.UseSerpApi ? "Checked one-way search price" : "Unverified cached lead")"
-                                            data-price="@leg.Price.ToString(CultureInfo.InvariantCulture)" data-link="@leg.Lead.Link">Save to compare</button>
-                                        @if (leg.Lead.Link.Length > 0)
+                                    else
+                                    {
+                                        <span class="label">Inbound options after @leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)</span>
+                                        @foreach (var inbound in returns)
                                         {
-                                            <a href="@leg.Lead.Link" target="_blank" rel="noopener noreferrer">Open cached search &rarr;</a>
+                                            @LegCard((inbound, false))
                                         }
-                                    </div>
-                                </article>
-                            }
+                                    }
+                                </div>
+                            </div>
+                        }
+                        @{
+                            var orphans = group.Where(leg => leg.Lead.Origin != home &&
+                                !outboundLegs.Any(o => o.Lead.Destination == leg.Lead.Origin && o.Lead.Date < leg.Lead.Date)).ToList();
+                        }
+                        @if (orphans.Count > 0)
+                        {
+                            <div class="trip">
+                                <span class="label">Inbound flights without an earlier outbound</span>
+                                <div class="inbound-list">
+                                    @foreach (var inbound in orphans)
+                                    {
+                                        @LegCard((inbound, false))
+                                    }
+                                </div>
+                            </div>
                         }
                     </section>
                 }
@@ -272,7 +359,8 @@
                 <div class="notice"><strong>Unverified cached leads.</strong> Prices and availability may be stale. Cabin, exact stay length and stops have not been verified; these leads may not meet your configured filters.</div>
                 @foreach (var group in leads.GroupBy(c => Country(c.Destination), StringComparer.OrdinalIgnoreCase))
                 {
-                    <h3 class="country">@group.Key</h3>
+                    <section class="country-group" id="@CountryId(group.Key)" style="@FlagStyle(group.Key)">
+                    <h3 class="country-head"><span class="flag" aria-hidden="true">@Flag(group.Key)</span> @group.Key <span class="count">@group.Count() flight(s)</span></h3>
                     @foreach (var lead in group)
                     {
                         <article class="card">
@@ -298,6 +386,7 @@
                             </div>
                         </article>
                     }
+                    </section>
                 }
             }
             else if (offers.Count == 0)
@@ -312,7 +401,8 @@
             {
                 @foreach (var group in offers.GroupBy(o => Country(o.Candidate.Destination), StringComparer.OrdinalIgnoreCase))
                 {
-                    <h3 class="country">@group.Key</h3>
+                    <section class="country-group" id="@CountryId(group.Key)" style="@FlagStyle(group.Key)">
+                    <h3 class="country-head"><span class="flag" aria-hidden="true">@Flag(group.Key)</span> @group.Key <span class="count">@group.Count() flight(s)</span></h3>
                     @foreach (var offer in group)
                     {
                         <article class="card">
@@ -351,6 +441,7 @@
                             </div>
                         </article>
                     }
+                    </section>
                 }
             }
             @if (Model.Results is not null && Model.UseSerpApi && !Model.SeparateOneWay)
