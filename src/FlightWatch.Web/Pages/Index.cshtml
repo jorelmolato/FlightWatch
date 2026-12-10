@@ -24,18 +24,18 @@
     var flagData = new Dictionary<string, (string Code, string[] Colors)>(StringComparer.OrdinalIgnoreCase)
     {
         ["Japan"] = ("JP", ["#bc002d", "#ffffff", "#bc002d"]),
-        ["Taiwan"] = ("TW", ["#fe0000", "#000095", "#ffffff"]),
-        ["China"] = ("CN", ["#de2910", "#de2910", "#ffde00"]),
-        ["South Korea"] = ("KR", ["#cd2e3a", "#ffffff", "#0047a0"]),
-        ["Hong Kong"] = ("HK", ["#de2910", "#ffffff", "#de2910"]),
+        ["Taiwan"] = ("TW", ["#000095", "#ffffff", "#fe0000"]),
+        ["China"] = ("CN", ["#e0b400", "#de2910", "#e0b400"]),
+        ["South Korea"] = ("KR", ["#0047a0", "#ffffff", "#cd2e3a"]),
+        ["Hong Kong"] = ("HK", ["#c2185b", "#ffffff", "#c2185b"]),
         ["Singapore"] = ("SG", ["#ed2939", "#ffffff", "#ed2939"]),
-        ["Thailand"] = ("TH", ["#a51931", "#f4f5f8", "#2d2a4a"]),
-        ["Vietnam"] = ("VN", ["#da251d", "#da251d", "#ffff00"]),
-        ["Malaysia"] = ("MY", ["#cc0001", "#ffffff", "#010066"]),
-        ["Indonesia"] = ("ID", ["#ce1126", "#ce1126", "#ffffff"]),
-        ["Philippines"] = ("PH", ["#0038a8", "#ce1126", "#fcd116"]),
+        ["Thailand"] = ("TH", ["#2d2a4a", "#f4f5f8", "#a51931"]),
+        ["Vietnam"] = ("VN", ["#e0b400", "#da251d", "#e0b400"]),
+        ["Malaysia"] = ("MY", ["#010066", "#ffffff", "#cc0001"]),
+        ["Indonesia"] = ("ID", ["#ce1126", "#ffffff", "#ce1126"]),
+        ["Philippines"] = ("PH", ["#0038a8", "#fcd116", "#ce1126"]),
         ["Australia"] = ("AU", ["#00008b", "#ffffff", "#ff0000"]),
-        ["United States"] = ("US", ["#b22234", "#ffffff", "#3c3b6e"]),
+        ["United States"] = ("US", ["#3c3b6e", "#ffffff", "#b22234"]),
         ["United Arab Emirates"] = ("AE", ["#00732f", "#ffffff", "#ff0000"]),
         ["France"] = ("FR", ["#0055a4", "#ffffff", "#ef4135"]),
         ["United Kingdom"] = ("GB", ["#012169", "#ffffff", "#c8102e"]),
@@ -152,9 +152,8 @@
         .country-nav a { flex: none; display: inline-flex; gap: 6px; align-items: center; padding: 6px 12px; border-radius: 999px; background: white; border: 1px solid #e4e9f1; border-bottom: 3px solid var(--f1); color: #17233c; font-size: 13px; font-weight: 650; text-decoration: none; }
         .country-nav a:hover { background: color-mix(in srgb, var(--f1) 10%, white); }
         .count { color: #78889a; font-size: 11px; font-weight: 600; }
-        .country-group { position: relative; margin: 0 0 22px; padding: 0 0 6px 16px; scroll-margin-top: 64px; }
-        .country-group::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; border-radius: 6px; background: linear-gradient(to bottom, var(--f1) 0 33%, var(--f2) 33% 66%, var(--f3) 66%); box-shadow: inset 0 0 0 1px #17233c1a; }
-        .country-head { position: sticky; top: 54px; z-index: 4; display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--f1) 30%, white); background: color-mix(in srgb, var(--f1) 12%, white); font-size: 16px; }
+        .country-group { margin: 0 0 22px; padding: 0 12px 6px 14px; height: min(70vh, 640px); overflow-y: auto; overscroll-behavior: contain; scroll-margin-top: 64px; border: 1px solid color-mix(in srgb, var(--f1) 25%, white); border-left: 6px solid; border-image: linear-gradient(to bottom, var(--f1) 0 33%, var(--f2) 33% 66%, var(--f3) 66%) 1; background: color-mix(in srgb, var(--f1) 4%, #f5f7fb); }
+        .country-head { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 8px; margin: 0 -12px 12px -14px; padding: 12px 14px; border-bottom: 1px solid color-mix(in srgb, var(--f1) 30%, white); background: color-mix(in srgb, var(--f1) 14%, white); font-size: 16px; }
         .country-head .flag { font-size: 22px; }
         .country-group .card { border-left: 4px solid var(--f1); }
         .trip { margin-bottom: 16px; }
