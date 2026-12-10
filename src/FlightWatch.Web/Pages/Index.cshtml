@@ -160,6 +160,10 @@
         .trip { margin-bottom: 16px; }
         .trip > .card { margin-bottom: 8px; }
         .inbound-list { margin-left: 28px; padding-left: 14px; border-left: 2px dashed color-mix(in srgb, var(--f1) 45%, white); }
+        details.inbound-list > summary { cursor: pointer; padding: 8px 12px; margin-bottom: 8px; border-radius: 8px; background: color-mix(in srgb, var(--f1) 10%, white); color: #17233c; font-size: 13px; font-weight: 700; list-style: none; }
+        details.inbound-list > summary::before { content: "\25B8"; display: inline-block; margin-right: 8px; transition: transform .15s; }
+        details.inbound-list[open] > summary::before { transform: rotate(90deg); }
+        details.inbound-list > summary::-webkit-details-marker { display: none; }
         .inbound-list .label { margin: 6px 0; }
         .inbound-list .card { padding: 14px 18px; background: #fbfcfe; }
         .leg-group { background: #edf2fa; border: 1px solid #dce5f2; border-radius: 16px; padding: 18px; margin-bottom: 16px; }
@@ -318,20 +322,21 @@
                                 inbound.Lead.Date > leg.Lead.Date).OrderBy(inbound => inbound.Lead.Date).ThenBy(inbound => inbound.Price).ToList();
                             <div class="trip">
                                 @LegCard((leg, true))
-                                <div class="inbound-list">
+                                <details class="inbound-list">
                                     @if (returns.Count == 0)
                                     {
+                                        <summary>No later inbound flights</summary>
                                         <p class="muted">No later inbound flights from @leg.Lead.Destination found.</p>
                                     }
                                     else
                                     {
-                                        <span class="label">Inbound options after @leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)</span>
+                                        <summary>Inbound options after @leg.Lead.Date.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) (@returns.Count)</summary>
                                         @foreach (var inbound in returns)
                                         {
                                             @LegCard((inbound, false))
                                         }
                                     }
-                                </div>
+                                </details>
                             </div>
                         }
                         @{
